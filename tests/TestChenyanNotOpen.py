@@ -70,7 +70,7 @@ class ChenyanNotOpenTest(unittest.TestCase):
         self.assertIs(DailyBattleMixin.chenyan(task), True)
         task.back.assert_not_called()
         task.screenshot.assert_not_called()
-        task.info_set.assert_called_with("尘烟", "未开放：6天12小时后开启")
+        task.info_set.assert_called_with("尘烟前线", "未开放：6天12小时后开启")
 
     def test_left_guild_page_without_chenyan_page_reports_failure(self):
         """班组页的按钮不在了、也没认出尘烟页：按上游的做法报失败留截图，由 guild 回主页。"""

@@ -596,7 +596,8 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 self.next_frame()
                 continue
             # 跳过图标可能被 OCR 合并为“日/口”；仍要求整段文字为按钮，避免匹配对话正文。
-            if skip := self.find_boxes(boxes, match=re.compile(r"^\s*[日口囗□]?\s*跳\s*过\s*$")):
+            # 剧情右上角的「自动」「全部跳过」也可能和「跳过」连成一个框（实录 2026-10-21），一样算按钮。
+            if skip := self.find_boxes(boxes, match=re.compile(r"^\s*(?:[日口囗□]|自\s*动|全\s*部)?\s*跳\s*过\s*$")):
                 self.click(skip, after_sleep=2)
             elif no_alert := self.find_boxes(boxes, match="今日不再提示"):
                 self.click(no_alert)

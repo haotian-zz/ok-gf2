@@ -391,7 +391,7 @@ class DailyBattleMixin:
         # 直接退出了班组页，后面的「补给」找不到，班组补给天天漏领
         if not_open := self.ocr(match=chenyan_not_open_re, box=self.box.bottom_right):
             self.log_info(f"尘烟前线还没开放（{not_open[0].name}），跳过", notify=False)
-            self.info_set("尘烟", f"未开放：{not_open[0].name}")
+            self.info_set("尘烟前线", f"未开放：{not_open[0].name}")
             return True
         if closed := self.wait_ocr(
             match=re.compile(r"\d+\s*(?:天|小时|分钟|秒).*后\s*开\s*启"),
@@ -411,7 +411,7 @@ class DailyBattleMixin:
                 # 点之前没读到倒计时；点了没进去时倒计时已经出来了，再认一次，按未开放跳过而不是待核查
                 if not_open := self.ocr(match=chenyan_not_open_re, box=self.box.bottom_right):
                     self.log_info(f"尘烟前线还没开放（{not_open[0].name}），跳过", notify=False)
-                    self.info_set("尘烟", f"未开放：{not_open[0].name}")
+                    self.info_set("尘烟前线", f"未开放：{not_open[0].name}")
                     return True
                 # 点了卡片没进去、还停在班组页：不能按返回，否则后面的「补给」就找不到了
                 self.log_info("尘烟前线没进去，还在班组页，跳过", notify=False)
@@ -720,7 +720,7 @@ class DailyBattleMixin:
         return True
 
     def _scroll_chenyan_list(self, count):
-        """可取消地滚动一页；PC 临时切前台，结束后恢复窗口和鼠标。"""
+        """可取消地滚动一页；Unity 列表需要前台的真实滚轮。"""
         self.sleep(0.01)
         executor = getattr(self, "executor", None)
         if executor is not None and executor.paused:
@@ -729,7 +729,9 @@ class DailyBattleMixin:
             self.swipe_relative(0.65, 0.72 if count > 0 else 0.40, 0.65, 0.40 if count > 0 else 0.72, duration=0.3)
         else:
             interaction = getattr(executor, "interaction", None)
-            scroll = getattr(interaction, "scroll", None)
+            scroll = getattr(interaction, "do_scroll", None)
+            if not callable(scroll):
+                scroll = getattr(interaction, "scroll", None)
             if not callable(scroll):
                 raise RuntimeError("当前输入后端不支持助战列表真实滚轮")
             hwnd = self.hwnd.hwnd

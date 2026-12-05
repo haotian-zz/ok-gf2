@@ -56,9 +56,31 @@ class DailyRecoveryTest(unittest.TestCase):
                 self.state = "home"
                 self.box.center = "center"
                 self.box.top = "top"
+                self.box.top_right = "top_right"
+                self.box.bottom_left = "bottom_left"
                 self.find_one = lambda *args, **kwargs: None
                 self.find_feature = lambda **kwargs: None
                 self.next_frame = lambda: None
+
+            def _handle_restart_required(self):
+                """fork 的 is_main 会先看重启提示，这里没有。"""
+                return False
+
+            def _handle_init_failed(self):
+                """fork 的 is_main 会先看初始化失败提示，这里没有。"""
+                return False
+
+            def _download_progress(self, boxes):
+                """fork 的 ensure_main 会看资源下载进度，这里不在下载。"""
+                return None
+
+            def _confirm_battle_result(self):
+                """fork 的 is_main 会关战斗结算/通知框，这里没有。"""
+                return False
+
+            def _leave_mission_settlement(self):
+                """fork 的 is_main 会离开任务结算页，这里没有。"""
+                return False
 
             def visible(self):
                 if self.state == "home":

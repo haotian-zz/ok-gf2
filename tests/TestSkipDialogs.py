@@ -12,7 +12,15 @@ from ok import BaseTask, Box
 source = Path(__file__).resolve().parents[1] / "src/core/BaseGfTask.py"
 tree = ast.parse(source.read_text(encoding="utf-8"))
 method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "skip_dialogs")
-namespace = {"re": re, "time": time, "pop_ups": ["点击空白处关闭"]}
+namespace = {"re": re, "time": time}
+# fork 的 skip_dialogs 还用到模块级正则和常量（体力弹窗、剧情退出、加载顺延等），从源码里只取赋值语句和 describe_screen
+for node in tree.body:
+    if isinstance(node, ast.Assign) or (isinstance(node, ast.FunctionDef) and node.name == "describe_screen"):
+        try:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+        except Exception:
+            pass
+namespace["pop_ups"] = ["点击空白处关闭"]
 exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
 
 
@@ -58,6 +66,31 @@ class DialogScreen:
     def info_set(self, *args):
         pass
 
+    # fork 的 skip_dialogs 额外调用的页面判断：烹饪剧情页都不是
+    def _dismiss_notice(self, boxes):
+        return False
+
+    def _tap_settlement_exp(self, boxes):
+        return False
+
+    def _is_battle_frame(self, boxes):
+        return False
+
+    def _is_loading_frame(self, boxes):
+        return False
+
+    def _touch_progress(self):
+        pass
+
+    def debug_shot(self, name):
+        pass
+
+    def log_info(self, *args, **kwargs):
+        pass
+
+    def back(self, **kwargs):
+        pass
+
     def sleep(self, seconds):
         self.now += seconds
 
@@ -70,6 +103,15 @@ class DialogScreen:
 
 
 class SkipDialogsTest(unittest.TestCase):
+    def test_auto_or_all_prefix_merged_into_skip_button(self):
+        """fork：剧情右上角「自动跳过」「全部跳过」被 OCR 连成一个框时也是跳过按钮。"""
+        for label in ("自动跳过", "全部跳过"):
+            with self.subTest(label=label):
+                task = DialogScreen(label)
+                result = task.run()
+                self.assertEqual(["前往战役"], [box.name for box in result or []])
+                self.assertEqual([label], task.clicks)
+
     def test_cooking_icon_prefix_reaches_result(self):
         """OCR 将图标合并为日/口时仍能跳过并识别真实结束页。"""
         for label in ("日跳过", "口跳过", "跳过", " 跳 过 "):
