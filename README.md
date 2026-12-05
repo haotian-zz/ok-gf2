@@ -48,7 +48,8 @@ An image-recognition-based automation tool for Girls' Frontline 2, with backgrou
 
 * **[GitHub](https://github.com/alicejump/ok-gf2/releases)**: 官方发布页，全球访问速度快。（**请下载 `7z` 压缩包，而不是 `Source Code` 源码压缩包**）
 * **[Mirror酱](https://mirrorchyan.com/zh/projects?rid=okgf2&source=okgf2readme)**: 国内镜像，下载可能需要购买其平台的 CD-KEY。
-* **[夸克网盘](https://pan.quark.cn/s/a1052cec4d13)**: 免费下载（需注册并下载夸克网盘客户端）
+* **[夸克网盘](https://pan.quark.cn/s/80730a808d0e)**: 免费下载（需注册并下载夸克网盘客户端）
+* **[百度网盘](https://pan.baidu.com/s/102Mh1djq2B1T-cIJhct9Gg?pwd=okww)**: 免费下载（提取码：`okww`）
 
 ## 运行要求与推荐设置
 
@@ -156,7 +157,8 @@ An image-recognition-based automation tool for Girls' Frontline 2, with backgrou
 
 ## 💬 加入我们
 
-* **QQ 交流群**：`1033950808`（入群答案：`老王同学OK`）
+* **社区入口**：[QQ 群与 Discord](https://ok-script.com/community/?project=ok-gf2)（链接维护于 [community_links.yml](community_links.yml)）。
+* **QQ 交流群**：[少前2群 · 1033950808](https://qm.qq.com/q/oKHdK7P8lO)（入群答案：`老王同学OK`）
 
 本项目基于 [ok-script](https://github.com/ok-oldking/ok-script) 框架开发，简单易维护。欢迎有兴趣的开发者使用 [ok-script](https://github.com/ok-oldking/ok-script) 开发您自己的自动化项目。
 

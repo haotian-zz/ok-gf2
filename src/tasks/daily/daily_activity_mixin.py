@@ -110,8 +110,14 @@ class DailyActivityMixin:
         return False
 
     def _scroll_supply_menu(self, count):
-        """在游戏前台用真实滚轮滚动补给侧栏。"""
+        """ADB 滑动补给侧栏；PC 临时切前台滚动后恢复窗口和鼠标。"""
         self.sleep(0.01)
+        if self.is_adb():
+            # 三格滚轮对应一页；回顶的 30 格需要多次下拖，不能只滑一页。
+            for _ in range((abs(count) + 2) // 3):
+                self.swipe_relative(0.12, 0.40 if count > 0 else 0.72, 0.12, 0.72 if count > 0 else 0.40, duration=0.3)
+                self.sleep(0.6)
+            return
         interaction = getattr(self.executor, "interaction", None)
         if not callable(getattr(interaction, "do_scroll", None)):
             raise RuntimeError("当前输入后端不支持补给列表真实滚轮")
@@ -393,7 +399,9 @@ class DailyActivityMixin:
 
     def _dismiss_activity_progress_dialog(self):
         """关闭遮住栽培页签的进度窗口，并确认它已消失。"""
-        match = re.compile(r"逸\s*趣\s*导\s*算\s*进\s*度|奖\s*励\s*清\s*单")
+        # 总览本身也显示“逸趣导算进度”；只有弹窗独有的“奖励清单”才能授权返回。
+        # 关闭后仍应按同一标记核验，不能把露出的总览标题当成关闭失败。
+        match = re.compile(r"奖\s*励\s*清\s*单")
         box = self.box_of_screen(0.13, 0.16, 0.87, 0.82)
         if not self.wait_ocr(match=match, box=box, time_out=1, raise_if_not_found=False):
             return True
@@ -690,6 +698,16 @@ class DailyActivityMixin:
         self.screenshot("food_regular_tab_missing")
         return False
 
+    def _nudge_food_entry(self, entry_match):
+        """实录：走完站在了交互点旁边（图标已经显示）但提示文字没出来，往前/往后蹭一小步再看。"""
+        for key, hold in (("w", 0.25), ("s", 0.4)):
+            self.log_info(f"没看到「{entry_match.pattern}」提示，按 {key} {hold}s 微调位置再找", notify=False)
+            self.press_keys_sequence([key], [hold], sleep_between=0)
+            self.sleep(0.8)
+            if result := self.wait_ocr(match=entry_match, time_out=2):
+                return result
+        return None
+
     def do_food_flow(
         self,
         *,
@@ -707,20 +725,17 @@ class DailyActivityMixin:
         done_match：进到界面后右下角出现这个字样（如喝水的「今日已饮用」）就说明今天做过了，直接退出。
         """
         enter_func(after_sleep=1)
-        times = 1
-        if need_again_test:
-            times = 2
-        for attempt in range(times):
-            result = self.wait_ocr(match=entry_match, time_out=3)
-            if not result:
-                # 实录：走完站在了交互点旁边（图标已经显示）但提示文字没出来，往前/往后蹭一小步再看
-                for key, hold in (("w", 0.25), ("s", 0.4)):
-                    self.log_info(f"没看到「{entry_match.pattern}」提示，按 {key} {hold}s 微调位置再找", notify=False)
-                    self.press_keys_sequence([key], [hold], sleep_between=0)
-                    self.sleep(0.8)
-                    if result := self.wait_ocr(match=entry_match, time_out=2):
-                        break
-            if result:
+        times = 3 if main_btn == "制作" else 2 if need_again_test else 1
+        entry_attempt = 0
+        cooking_failures = 0
+        retry_cooking = False
+        return_cooking_match = re.compile(r"^\s*返\s*回\s*烹\s*饪\s*$")
+        while entry_attempt < times or retry_cooking:
+            if retry_cooking:
+                # 返回烹饪已到配方页，不重复移动或 Alt 点击活动层入口。
+                retry_cooking = False
+            elif result := self.wait_ocr(match=entry_match, time_out=3) or self._nudge_food_entry(entry_match):
+                entry_attempt += 1
                 drink_done = False
                 if main_btn == "制作":
                     for entry in result:
@@ -805,17 +820,97 @@ class DailyActivityMixin:
                     return "confirm"
                 if need_extra_confirm:
                     self.wait_click_ocr(match="确认", time_out=3, after_sleep=1)
-                self.skip_dialogs(end_match=skip_end_match, time_out=60)
+                food_result = self.skip_dialogs(
+                    end_match=[*skip_end_match, return_cooking_match] if need_extra_confirm else skip_end_match,
+                    time_out=60,
+                    has_dialog=not need_extra_confirm,
+                    raise_if_not_found=not need_extra_confirm,
+                )
+                if need_extra_confirm and not food_result:
+                    self.screenshot("cooking_result_unknown")
+                    return "confirm"
+                if need_extra_confirm and (
+                    any(return_cooking_match.search(getattr(box, "name", "")) for box in food_result or [])
+                    or self.ocr(match=return_cooking_match, box=self.box.bottom)
+                ):
+                    cooking_failures += 1
+                    self.log_warning(f"烹饪失败，第 {cooking_failures}/3 次")
+                    if cooking_failures < 3:
+                        for _ in range(3):
+                            self.wait_click_ocr(
+                                match=return_cooking_match,
+                                box=self.box.bottom,
+                                time_out=3,
+                                raise_if_not_found=False,
+                                after_sleep=1,
+                            )
+                            if self.wait_until(
+                                lambda: not self.ocr(match=return_cooking_match, box=self.box.bottom),
+                                time_out=3,
+                                settle_time=0.3,
+                            ):
+                                if not self.wait_ocr(
+                                    match=main_btn, box=self.box.bottom_right, time_out=5, raise_if_not_found=False
+                                ):
+                                    # 返回文字的短暂漏读不代表切页成功；仍在失败页时继续有限重试。
+                                    retry_page = (
+                                        self.wait_ocr(
+                                            match=[return_cooking_match, re.compile(rf"^\s*{re.escape(main_btn)}\s*$")],
+                                            box=self.box.bottom,
+                                            time_out=2,
+                                            raise_if_not_found=False,
+                                        )
+                                        or []
+                                    )
+                                    if any(return_cooking_match.search(getattr(box, "name", "")) for box in retry_page):
+                                        continue
+                                    if any(getattr(box, "name", "").strip() == main_btn for box in retry_page):
+                                        retry_cooking = True
+                                        break
+                                    self.screenshot("cooking_retry_menu_missing")
+                                    return "confirm"
+                                retry_cooking = True
+                                break
+                        if retry_cooking:
+                            continue
+                        self.screenshot("cooking_return_blocked")
+                    else:
+                        self.screenshot("cooking_retry_exhausted")
+                    # 连续失败或无法返回配方时退出结果页，避免阻塞后续日常。
+                    for _ in range(3):
+                        if self.is_free_layer(time_out=1):
+                            break
+                        if not self.wait_ocr(
+                            match=return_cooking_match,
+                            box=self.box.bottom,
+                            time_out=3,
+                            raise_if_not_found=False,
+                        ):
+                            continue
+                        self.wait_click_ocr(
+                            match=re.compile(r"^\s*确\s*认\s*$"),
+                            box=self.box.bottom,
+                            time_out=3,
+                            raise_if_not_found=False,
+                            after_sleep=1,
+                        )
+                        if self.is_free_layer(time_out=3):
+                            break
+                    if not self.is_free_layer(time_out=4):
+                        self.screenshot("cooking_failed_result_blocked")
+                    return "confirm"
                 if skip_end_match == ["饮品加成"]:
                     if self._confirm_drink_result() is False:
                         self.log_error("饮品加成确认失败：结果页未关闭")
                         return "confirm"
                     return True
-                self.wait_click_ocr(match="确认", time_out=3, box=self.box.bottom, after_sleep=1)
-                self.wait_pop_up(count=1)
+                if not self._confirm_meal_result():
+                    self.log_error("用餐效果确认失败：未返回活动层")
+                    return "confirm"
                 return True
             else:
-                if need_again_test and attempt == 0:
+                # 限时等原入口重新可识别后才重试 Alt 点击；未知页不盲点。
+                if entry_attempt < times and self.wait_ocr(match=entry_match, time_out=3):
                     continue
                 else:
                     self.ocr(log=True, screenshot=True)

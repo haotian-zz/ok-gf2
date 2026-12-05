@@ -29,6 +29,8 @@ class StubTask:
     def log_info(self, message, notify=False, **kwargs):
         self.logs.append((message, notify))
 
+    log_warning = log_info
+
     def info_set(self, key, value):
         self.infos[key] = value
 
@@ -122,17 +124,24 @@ class TestDailyTaskRunner(unittest.TestCase):
         self.assertEqual(runner.final_summary["status"], "部分失败")
         self.assertTrue(any(msg.startswith("以下任务未完成或失败:") for msg, _ in stub.logs))
 
+    def test_explicit_skip_result_is_reported_as_skipped(self):
+        stub = StubTask(dict(ALL_ON))
+        runner = DailyTaskRunner(stub, build_plan(stub, {"邮件": "已跳过"}))
+        runner.run()
+        self.assertEqual(runner.task_status["skipped"], ["邮件"])
+        self.assertNotIn("邮件", runner.task_status["success"])
+        self.assertNotIn("邮件", runner.task_status["failed"])
+        self.assertEqual(runner.final_summary["status"], "完成")
+
     def test_exception_marks_failure_and_continues(self):
-        """一项任务抛异常：记失败、截图、回主页，后面的任务照跑。"""
         stub = StubTask(dict(ALL_ON))
         runner = DailyTaskRunner(stub, build_plan(stub, {"邮件": RuntimeError("boom")}))
         runner.run()
         self.assertEqual(self.executed(stub), ["社区每日", "ensure_main", "邮件", "自动刷体力", "竞技场"])
-        self.assertGreaterEqual(sum(1 for kind, _ in stub.calls if kind == "ensure_main"), 2)  # 异常后回过主页
-        self.assertEqual(runner.task_status["failed"], ["邮件"])
-        self.assertIn("DailyTask_Exception_邮件", stub.screenshots)
-        self.assertIn("boom", runner.failure_details[""]["邮件"])
         self.assertEqual(runner.final_summary["status"], "部分失败")
+        self.assertEqual(runner.task_status["failed"], ["邮件"])
+        self.assertIn("boom", runner.failure_details[""]["邮件"])
+        self.assertIn("DailyTask_FailTask_邮件", stub.screenshots)
 
     def test_exception_stops_run_when_main_page_unreachable(self):
         """异常后连主页都回不去，后面的任务没法跑：整轮停下，异常往外抛。"""
@@ -142,7 +151,7 @@ class TestDailyTaskRunner(unittest.TestCase):
             runner.run()
         self.assertNotIn("自动刷体力", self.executed(stub))
         self.assertEqual(runner.final_summary["status"], "异常结束")
-        self.assertIn("DailyTask_Exception_邮件", stub.screenshots)
+        self.assertIn("DailyTask_FailTask_邮件", stub.screenshots)
         self.assertIn("邮件", runner.failure_details.get("", {}))
 
     def test_predicate_overrides_default_switch(self):

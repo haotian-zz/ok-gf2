@@ -108,6 +108,9 @@ namespace.update(
 
 
 class SupplyScreen:
+    def is_adb(self):
+        return False
+
     activities = namespace["activities"]
     _collect_supply_activities = namespace["_collect_supply_activities"]
     _open_supply_activity = namespace["_open_supply_activity"]
@@ -455,6 +458,7 @@ class SupplyMenuVerificationTest(unittest.TestCase):
 class ForegroundSupplyScrollTest(unittest.TestCase):
     def make_task(self, width=1920, height=1080, foreground=99):
         task = SimpleNamespace(
+            is_adb=lambda: False,
             width=width,
             height=height,
             hwnd=SimpleNamespace(hwnd=123),

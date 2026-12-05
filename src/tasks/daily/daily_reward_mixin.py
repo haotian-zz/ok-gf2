@@ -96,15 +96,26 @@ class DailyRewardMixin:
         )
         if clicked:
             # 行动里程直接入账：确认仍在行动页，且原先可见的领取按钮消失。
-            if not self.wait_ocr(
-                match=[re.compile(r"^每日行动$")], box=self.box.left, time_out=3, raise_if_not_found=False
-            ):
-                action_result = "待核查"
-            elif self.wait_ocr(match=[claim_match], box=action_box, time_out=2, raise_if_not_found=False):
-                self.log_error("每日行动点击领取后按钮仍在，未确认领取完成")
-                action_result = False
-            else:
-                action_result = True
+            for attempt in range(3):
+                if not self.wait_ocr(
+                    match=[re.compile(r"^每日行动$")], box=self.box.left, time_out=3, raise_if_not_found=False
+                ):
+                    action_result = "待核查"
+                    break
+                if not self.wait_ocr(match=[claim_match], box=action_box, time_out=2, raise_if_not_found=False):
+                    # OCR 漏读也会表现为按钮消失；仍需预期页面的明确已领完证据。
+                    action_result = True if self._xunlu_no_reward_status("action") == "当前无可领取项" else "待核查"
+                    break
+                if attempt == 2:
+                    self.log_error("每日行动三次点击领取后按钮仍在，未确认领取完成")
+                    action_result = False
+                    break
+                self.log_info(f"每日行动领取按钮仍在，重试 {attempt + 1}/2")
+                if not self.wait_click_ocr(
+                    match=[claim_match], box=action_box, time_out=2, raise_if_not_found=False, after_sleep=1
+                ):
+                    action_result = "待核查"
+                    break
         else:
             action_result = self._xunlu_no_reward_status("action")
         self._record_xunlu_result("每日行动", action_result)
@@ -296,11 +307,15 @@ class DailyRewardMixin:
         return False
 
     def explore_claim(self):
+        """领取后继续派遣；只有奖励状态和派遣结果都有明确证据才报告完成。"""
         self.info_set("current_task", "explore_claim")
         if not self.wait_click_ocr(
-            match="限时开启", box=self.box.top_right, after_sleep=2, time_out=2, raise_if_not_found=True, log=True
+            match="限时开启", box=self.box.top_right, after_sleep=2, time_out=2, raise_if_not_found=False, log=True
         ):
-            return
+            self.log_warning("未确认限时活动入口，探索领取待核查")
+            self.screenshot("explore_entry_unconfirmed")
+            self.ensure_main()
+            return "待核查"
         if not self.wait_click_ocr(
             match=re.compile("边界推进"),
             box=self.box.top_right,
@@ -309,13 +324,17 @@ class DailyRewardMixin:
             raise_if_not_found=False,
             log=True,
         ):
-            # 实录：限时开启页右侧只有「危区探遗 / 遗珍回收」，没有边界推进（未开放），不算失败
-            texts = [b.name for b in self.ocr(box=self.box.right)]
-            self.log_info(f"限时开启页没有「边界推进」，探索领取跳过；右侧现有: {texts[:8]}", notify=True)
-            self.info_set("探索领取", "没有边界推进入口，跳过")
-            self.screenshot("explore_no_entry")
+            if self.wait_ocr(
+                match=re.compile("危区探遗"), box=self.box.top_right, time_out=1, raise_if_not_found=False
+            ):
+                self.log_info("已确认国服活动入口调整为危区探遗，跳过探索领取")
+                self.info_set("探索领取", "没有边界推进入口，跳过")
+                self.ensure_main()
+                return "已跳过"
+            self.log_warning("未找到边界推进入口，也未确认国服替代入口，探索领取待核查")
+            self.screenshot("explore_entry_unconfirmed")
             self.ensure_main()
-            return True
+            return "待核查"
         if not self.wait_click_ocr(
             match=re.compile("采集"),
             box=self.box.bottom_right,
@@ -325,26 +344,80 @@ class DailyRewardMixin:
             log=True,
         ):
             return
-        if not self.wait_click_ocr(
-            match=re.compile("领取"),
-            box=self.box.bottom_right,
-            time_out=2,
-            raise_if_not_found=True,
-            after_sleep=2,
-            log=True,
-        ):
-            return
-        self.wait_pop_up(count=1)
+        claim_confirmed = bool(
+            self.wait_ocr(
+                match=re.compile(r"^\s*当前难度奖励已全部领取\s*$"),
+                box=self.box.bottom_right,
+                time_out=2,
+                raise_if_not_found=False,
+            )
+        )
+        if claim_confirmed:
+            self.log_info("当前难度奖励已全部领取，继续核查派遣")
+        else:
+            if not self.wait_click_ocr(
+                # 一键领取的首字横线可能漏识别；仍整段匹配，避免点击已领取说明。
+                match=re.compile(r"^\s*(?:一?\s*键\s*)?领取\s*$"),
+                box=self.box.bottom_right,
+                time_out=2,
+                raise_if_not_found=False,
+                after_sleep=2,
+                log=True,
+            ):
+                self.log_warning("未确认探索领取按钮或已领取状态，探索领取待核查")
+                self.screenshot("explore_claim_unconfirmed")
+                self.ensure_main()
+                return "待核查"
+            # wait_pop_up 不返回结果；点击框也不是到账证据，须先读取奖励提示。
+            if self.wait_ocr(
+                match=re.compile(r"^\s*获得道具\s*$"),
+                box=self.box.top,
+                time_out=3,
+                raise_if_not_found=False,
+            ):
+                claim_confirmed = True
+                self.back(after_sleep=1)
+            else:
+                claim_confirmed = bool(
+                    self.wait_ocr(
+                        match=re.compile(r"^\s*(?:当前难度奖励已全部领取|暂无可领取奖励|无可领取奖励)\s*$"),
+                        box=self.box.bottom_right,
+                        time_out=2,
+                        raise_if_not_found=False,
+                    )
+                )
+            # 空槽时领取按钮可能置灰，缺少奖励弹窗仍应继续尝试派遣。
         if not self.wait_click_ocr(
             match=re.compile("派遣"),
             box=self.box.bottom_right,
-            after_sleep=2,
+            after_sleep=0,
             time_out=2,
             raise_if_not_found=False,
             log=True,
         ):
+            self.log_warning("未确认探索派遣入口，探索领取待核查")
+            self.screenshot("explore_dispatch_unconfirmed")
             self.ensure_main()
-            return
+            return "待核查"
+        dispatch_confirmed = bool(
+            self.wait_ocr(
+                match=re.compile(r"^\s*派遣成功\s*$"),
+                box=self.box.center,
+                time_out=4,
+                settle_time=0,
+                raise_if_not_found=False,
+            )
+        )
+        if not dispatch_confirmed:
+            self.log_warning("未确认探索派遣结果，探索领取待核查")
+            self.screenshot("explore_dispatch_result_unconfirmed")
+        elif not claim_confirmed:
+            self.log_warning("派遣已确认，但未确认探索领取结果或无奖励状态，探索领取待核查")
+            self.screenshot("explore_claim_result_unconfirmed")
+        if not dispatch_confirmed or not claim_confirmed:
+            self.ensure_main()
+            return "待核查"
+        return True
 
     def star_wish(self):
         self.info_set("current_task", "star_wish")

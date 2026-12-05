@@ -48,6 +48,7 @@ from src.core.support_select import (
     tutorial_step,
     unit_tiles_from_tags,
 )
+from src.core.exceptions import SessionStopException
 from src.data.FeatureList import FeatureList as fL
 from src.image.frame_processs import isolate_by_hsv_ranges
 from src.image.hsv_config import HSVRange as hR
@@ -594,7 +595,8 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 self.sleep(3)
                 self.next_frame()
                 continue
-            if skip := self.find_boxes(boxes, match=["跳过"]):
+            # 跳过图标可能被 OCR 合并为“日/口”；仍要求整段文字为按钮，避免匹配对话正文。
+            if skip := self.find_boxes(boxes, match=re.compile(r"^\s*[日口囗□]?\s*跳\s*过\s*$")):
                 self.click(skip, after_sleep=2)
             elif no_alert := self.find_boxes(boxes, match="今日不再提示"):
                 self.click(no_alert)
@@ -646,10 +648,9 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                     attempts += 1
                 self.sleep(2)
             self.next_frame()
-        where = describe_screen([b.name for b in boxes])
-        self.log_info(
-            f"等 {time_out} 秒没等到 {end_match}，当前在{where}: {[b.name for b in boxes][:12]}", notify=False
-        )
+        names = [getattr(b, "name", str(b)) for b in boxes]
+        where = describe_screen(names)
+        self.log_info(f"等 {time_out} 秒没等到 {end_match}，当前在{where}: {names[:12]}", notify=False)
         self.debug_shot(f"skip_dialogs_timeout_{where}")
         if raise_if_not_found:
             raise Exception(f"跳过剧情超时! 当前在{where}")
@@ -1683,12 +1684,45 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 break
         self.sleep(2)
 
+    def _confirm_meal_result(self):
+        """关闭已识别的用餐结果页，验证返回活动层；丢失点击最多重试三次。"""
+        for attempt in range(3):
+            # “前往战役”是用餐结果页标识，不能在未知页面盲点“确认”。
+            if not self.ocr(match="前往战役", box=self.box.bottom):
+                if self.is_free_layer(time_out=0.01):
+                    return True
+                break
+            self.wait_click_ocr(
+                match=re.compile(r"^\s*确\s*认\s*$"),
+                box=self.box.bottom,
+                time_out=3,
+                raise_if_not_found=False,
+                after_sleep=1,
+            )
+            if self.wait_until(
+                lambda: not self.ocr(match="前往战役", box=self.box.bottom),
+                time_out=4,
+                settle_time=0.3,
+            ):
+                # 首次用餐可能还有奖励弹窗；结果页未关闭时不等待奖励。
+                self.wait_pop_up(count=1, time_out=3)
+                if self.is_free_layer(time_out=4):
+                    return True
+                break
+            self.log_warning(f"用餐效果确认后结果页未关闭，重试 {attempt + 1}/3")
+        self.screenshot("meal_result_blocked")
+        return False
+
     def is_main(self, recheck_time=0.0, esc=True):
+        """识别可操作主页并恢复常见弹层，重连失败时中止当前会话。"""
         boxes = self.ocr(match=main_marks, box="right", log=True)
         feature_boxes = []
         for feature in [fL.dog_icon, fL.message_icon]:
             if result := self.find_one(feature, vertical_variance=0.002, horizontal_variance=0.002):
                 feature_boxes.append(result)
+        # 断线提示可能遮住主页标识，必须先于主页数量判断处理。
+        if self.ocr(match=re.compile(r"将\s*返回\s*登录\s*界面"), box=self.box.center, log=True):
+            raise SessionStopException("游戏重连失败，即将返回登录界面，请重新登录后重试")
         total = len(boxes) + len(feature_boxes)
         self.log_info(f"is main ocr={len(boxes)} features={len(feature_boxes)} total={total}")
         if total >= 2:
@@ -1709,6 +1743,9 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
         if self.ocr(box=self.box.top_right, match=story_skip_re):
             self.log_info("画面是剧情对话，先跳过剧情再回主页", notify=False)
             self.skip_dialogs(end_match=main_marks, time_out=20, raise_if_not_found=False)
+            return False
+        if self.ocr(match="前往战役", box=self.box.bottom):
+            self._confirm_meal_result()
             return False
         # if not self.do_handle_alert()[0]:
         if self.ocr(match=re.compile("^是否离开活动层"), box=self.box.center, log=True):

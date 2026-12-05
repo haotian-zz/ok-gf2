@@ -13,7 +13,8 @@
 沿用 ok-gf2 原有约定的部分：
 - 每个任务项执行前调用 ``ensure_main(recheck_time=2, time_out=90)``。
 - ``ensure_main`` 作为任务项时不做开关判定，恒执行。
-- 任务函数返回 ``False`` 记为失败并继续后续任务；抛出异常则中断并向外传播。
+- 任务函数返回 ``False`` 或发生普通异常，记为失败并继续后续任务。
+- 停止/结束信号、截图设备及热键错误，以及回到主页失败，仍中断并向外传播。
 
 多账户：``iter_multi_account_context`` 由 ``AccountMixin`` 提供（见 ``src/tasks/AccountMixin.py``），
 登录切换逻辑 ``login_flow()`` 需由 ok-gf2 自行实现。任务类没接该 mixin 时，编排器退化为单轮执行。
@@ -24,7 +25,17 @@ from __future__ import annotations
 import traceback
 from collections.abc import Callable, Iterable
 
-from ok import TaskDisabledException
+from ok.task.exceptions import CaptureException, FinishedException, HotkeyConfigException, TaskDisabledException
+
+from src.core.exceptions import SessionStopException
+
+_STOP_EXCEPTIONS = (
+    TaskDisabledException,
+    FinishedException,
+    CaptureException,
+    HotkeyConfigException,
+    SessionStopException,
+)
 
 TaskItem = tuple[str, Callable[[], object]]
 # 可选的第三元素：开关谓词。提供时替代默认的 config.get(key) 判断（例如多开关 OR 逻辑）。
@@ -215,7 +226,8 @@ class DailyTaskRunner:
 
     def execute_task(self, key, func, predicate=None):
         """执行单个任务项，返回 True 表示可以继续，False 表示该项失败。"""
-        self.task_status["all"].remove(key)
+        unprocessed_index = self.task_status["all"].index(key)
+        self.task_status["all"].pop(unprocessed_index)
         if predicate is not None:
             enabled = bool(predicate())
         elif key in ALWAYS_RUN_KEYS:
@@ -236,43 +248,54 @@ class DailyTaskRunner:
         self.failure_screenshot_tasks.discard(key)
         self.final_summary["current_task"] = key
         self.task.log_info(self._tr("开始任务: {key}").format(key=self._tr(key)))
-        self.task.ensure_main(**self.ensure_main_kwargs)
+        try:
+            self.task.ensure_main(**self.ensure_main_kwargs)
+        except _STOP_EXCEPTIONS:
+            self.task_status["all"].insert(unprocessed_index, key)
+            raise
+        except Exception:
+            # 恢复主页失败仍须中止，但不能让已移出未处理列表的任务从汇总中消失。
+            self.task_status["failed"].append(key)
+            raise
         if hasattr(self.task, "set_lineup_kind"):
             self.task.set_lineup_kind(None)
         try:
             result = func()
-        except TaskDisabledException:
+        except _STOP_EXCEPTIONS:
             raise
-        except Exception as e:
-            # 一项任务出错不拖累后面的：记下原因和截图，回主页接着跑下一项
-            self.task.log_info(self._tr("任务 {key} 异常: {err}").format(key=self._tr(key), err=e), notify=True)
-            self.task.log_info(traceback.format_exc(), notify=False)
-            try:
-                self.task.screenshot(f"DailyTask_Exception_{key}")
-            except Exception:
-                pass
-            self.task_status["failed"].append(key)
-            self._record(key, "failed", self._tr("异常: {err}").format(err=e))
-            self.set_task_failure(self._tr("异常: {err}").format(err=e), task_name=key)
-            self.current_task_key = None
-            self.final_summary["current_task"] = ""
-            try:
-                self.task.ensure_main(**self.ensure_main_kwargs)
-            except Exception as e2:
-                self.task.log_info(f"异常后回主页也失败了: {e2}", notify=True)
+        except Exception as error:
+            if key in ALWAYS_RUN_KEYS:
                 raise
-            return False
+            self.task.log_info(traceback.format_exc(), notify=False)
+            self.set_task_failure(self._tr("异常: {err}").format(err=error), task_name=key)
+            self.task.log_warning(
+                self._tr("任务 {key} 异常，记录失败后继续后续任务: {err}").format(key=self._tr(key), err=error)
+            )
+            result = False
 
         if result is False:
             self.task_status["failed"].append(key)
             self._record(key, "failed", self._tr("任务返回 False"))
             self.set_task_failure(self._tr("任务返回 False"), task_name=key)
             if key not in self.failure_screenshot_tasks:
-                self.task.screenshot(f"DailyTask_FailTask_{key}")
+                try:
+                    self.task.screenshot(f"DailyTask_FailTask_{key}")
+                except _STOP_EXCEPTIONS:
+                    raise
+                except Exception as error:
+                    self.task.log_warning(f"任务 {key} 失败截图保存失败: {error}")
             self.task.log_info(self._tr("任务 {key} 执行失败").format(key=self._tr(key)), notify=True)
             self.current_task_key = None
             self.final_summary["current_task"] = ""
             return False
+
+        if result == "已跳过":
+            self.task_status["skipped"].append(key)
+            self.clear_task_failure(key)
+            self.task.log_info(self._tr("任务 {key} 已跳过").format(key=self._tr(key)), notify=True)
+            self.current_task_key = None
+            self.final_summary["current_task"] = ""
+            return True
 
         if result == "待核查":
             self.task_status["uncertain"].append(key)
@@ -312,7 +335,7 @@ class DailyTaskRunner:
             self.task.log_info(f"写日常记录失败: {e}")
 
     def run(self, repeat_times: int = 1):
-        """按清单顺序执行全部任务项，异常在记录与截图后继续向外传播。"""
+        """按清单继续执行失败项之后的任务；无法恢复主页或设备故障时终止。"""
         self.task.log_info(self._tr("开始执行日常任务..."), notify=True)
         self.final_summary["status"] = "运行中"
         try:
@@ -385,7 +408,8 @@ class DailyTaskRunner:
         self.final_summary["status"] = "异常结束"
         self.final_summary["exception"] = str(e)
         self.final_summary["current_task"] = self.current_task_key or self.final_summary.get("current_task", "")
-        if self.current_task_key:
+        # 任务前中止时 key 已恢复到 all，保留异常原因但不冒充任务失败。
+        if self.current_task_key and self.current_task_key not in self.task_status.get("all", []):
             self._record(self.current_task_key, "failed", self._tr("异常: {err}").format(err=e))
             self.set_task_failure(self._tr("异常: {err}").format(err=e), task_name=self.current_task_key)
 

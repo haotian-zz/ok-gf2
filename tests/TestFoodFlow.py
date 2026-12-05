@@ -2,23 +2,58 @@
 
 import ast
 import re
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 source = Path(__file__).resolve().parents[1] / "src/tasks/daily/daily_activity_mixin.py"
 task_class = next(n for n in ast.parse(source.read_text(encoding="utf-8")).body if isinstance(n, ast.ClassDef))
 methods = [
     n
     for n in task_class.body
-    if isinstance(n, ast.FunctionDef) and n.name in {"do_food_flow", "_select_regular_food_tab"}
+    if isinstance(n, ast.FunctionDef) and n.name in {"do_food_flow", "_select_regular_food_tab", "_nudge_food_entry"}
 ]
 namespace = {"re": re}
 exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), namespace)
+base_source = source.parents[2] / "core/BaseGfTask.py"
+base_tree = ast.parse(base_source.read_text(encoding="utf-8"))
+base_methods = [n for n in ast.walk(base_tree) if isinstance(n, ast.FunctionDef) and n.name == "_confirm_meal_result"]
+exec(compile(ast.Module(body=base_methods, type_ignores=[]), str(base_source), "exec"), namespace)
+dialog_namespace = {"re": re, "time": time, "pop_ups": ["点击空白处关闭"]}
+# fork 的 skip_dialogs 还会用到模块级正则（体力弹窗等），一并载入
+module_regex = [
+    n
+    for n in base_tree.body
+    if (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == "re.compile")
+    or (isinstance(n, ast.FunctionDef) and n.name == "describe_screen")
+]
+exec(compile(ast.Module(body=module_regex, type_ignores=[]), str(base_source), "exec"), dialog_namespace)
+dialog_method = next(n for n in ast.walk(base_tree) if isinstance(n, ast.FunctionDef) and n.name == "skip_dialogs")
+exec(compile(ast.Module(body=[dialog_method], type_ignores=[]), str(base_source), "exec"), dialog_namespace)
 
 
 class FoodScreen:
     do_food_flow = namespace["do_food_flow"]
+    _nudge_food_entry = namespace["_nudge_food_entry"]
+
+    def _dismiss_notice(self, boxes):
+        """fork 的 skip_dialogs 会先关公告；吃饭页没有公告。"""
+        return False
+
+    def _tap_settlement_exp(self, boxes):
+        """fork 的 skip_dialogs 会点结算经验页；吃饭页没有。"""
+        return False
+
+    def _is_battle_frame(self, boxes):
+        """吃饭页不会进战斗。"""
+        return False
+
+    def debug_shot(self, name):
+        """调试截图在测试里不落盘。"""
+    if "_confirm_meal_result" in namespace:
+        _confirm_meal_result = namespace["_confirm_meal_result"]
 
     def __init__(self, *, overwrite=True, drink=False):
         """初始化菜品覆盖、邀请和饮品流程的可见状态。"""
@@ -41,6 +76,22 @@ class FoodScreen:
         self.unsafe_clicks = []
         self.screenshots = []
         self.dialogs_skipped = False
+        self.result_clicks_dropped = 0
+        self.result_confirm_label = "确认"
+        self.reward_popup = False
+        self.hud_present = True
+        self.warnings = []
+        self.cooking_failures = 0
+        self.cooking_attempts = 0
+        self.return_clicks_dropped = 0
+        self.return_button_present = True
+        self.return_label = "返回烹饪"
+        self.return_works = True
+        self.retry_menu_present = True
+        self.entry_moves = []
+        self.unknown_result = False
+        self.now = 0
+        self.blind_clicks = []
         self.box = SimpleNamespace(bottom_right="bottom_right", bottom="bottom")
 
     def box_of_screen(self, *bounds):
@@ -85,13 +136,19 @@ class FoodScreen:
             "invite": ["确认邀请"] if self.invite_present else [],
             "extra": ["确认"] if self.extra_present else [],
             "drink_confirm": ["确认"],
-            "result": ["确认"],
-            "finished": [],
+            "result": ["用餐效果", "前往战役", self.result_confirm_label],
+            "unknown": ["无法辨识的结果"],
+            "cooking_failed": ["失败", "烹调熟练度+1", "确认"]
+            + ([self.return_label] if self.return_button_present else []),
+            "reward": ["点击空白处关闭"],
+            "finished": ["Esc", "P", "M", "F1", "F2", "F3", "F4"] if self.hud_present else [],
         }["overwrite" if self.state == "closing" else self.state]
 
     @staticmethod
     def matches(match, text):
         """兼容生产流程使用的正则和字符串匹配。"""
+        if isinstance(match, list):
+            return any(FoodScreen.matches(item, text) for item in match)
         return bool(match.search(text)) if hasattr(match, "search") else match in text
 
     def wait_ocr(self, *, match=None, box=None, **kwargs):
@@ -102,6 +159,22 @@ class FoodScreen:
             else:
                 self.state = "invite"
         labels = self.visible()
+        if self.state == "cooking_failed" and box is not None:
+            bounds = (
+                {"bottom": (0, 0.5, 1, 1), "bottom_right": (0.5, 0.5, 1, 1)}.get(box) if isinstance(box, str) else box
+            )
+            if bounds:
+                positions = {
+                    "失败": (0.50, 0.51),
+                    "烹调熟练度+1": (0.50, 0.57),
+                    "确认": (0.62, 0.79),
+                    self.return_label: (0.39, 0.79),
+                }
+                labels = [
+                    label
+                    for label in labels
+                    if bounds[0] <= positions[label][0] <= bounds[2] and bounds[1] <= positions[label][1] <= bounds[3]
+                ]
         if self.state in ("overwrite", "closing") and isinstance(box, tuple):
             labels = [
                 label
@@ -111,7 +184,8 @@ class FoodScreen:
             ]
         if match is None:
             return labels
-        return [label for label in labels if self.matches(match, label)]
+        found = [label for label in labels if self.matches(match, label)]
+        return [SimpleNamespace(name=label) for label in found] if isinstance(match, list) else found
 
     def ocr(self, **kwargs):
         """以同一状态模型提供即时文字识别结果。"""
@@ -145,19 +219,83 @@ class FoodScreen:
         elif self.state == "invite":
             self.state = "extra"
         elif self.state in ("extra", "drink_confirm"):
-            self.state = "result"
+            self.cooking_attempts += 1
+            self.state = (
+                "unknown"
+                if self.unknown_result
+                else "cooking_failed"
+                if self.cooking_attempts <= self.cooking_failures
+                else "result"
+            )
+        elif self.state == "cooking_failed":
+            if self.matches(match, self.return_label):
+                if self.return_clicks_dropped:
+                    self.return_clicks_dropped -= 1
+                elif self.return_works:
+                    self.state = "menu"
+                    self.main_present = self.retry_menu_present
+            elif label == "确认":
+                if self.result_clicks_dropped:
+                    self.result_clicks_dropped -= 1
+                else:
+                    self.state = "finished"
         elif self.state == "result":
-            self.state = "finished"
+            if self.result_clicks_dropped:
+                self.result_clicks_dropped -= 1
+            else:
+                self.state = "reward" if self.reward_popup else "finished"
         return True
 
     def skip_dialogs(self, **kwargs):
         """只允许已完成确认的结果页跳过对话。"""
-        assert self.state == "result", "不能跳过尚未完成确认的流程"
+        if self.state == "unknown":
+            # 未知结果场景使用真实 skip_dialogs，仅模拟时钟与游戏 I/O。
+            with patch.object(time, "time", lambda: self.now):
+                return dialog_namespace["skip_dialogs"](self, **kwargs)
+        assert self.state in ("result", "cooking_failed"), "不能跳过尚未完成确认的流程"
+        if self.state == "cooking_failed" and not any(
+            self.matches(kwargs["end_match"], text) for text in self.visible()
+        ):
+            raise RuntimeError("跳过剧情超时!")
         self.dialogs_skipped = True
+        return [SimpleNamespace(name=text) for text in self.visible() if self.matches(kwargs["end_match"], text)]
+
+    def info_set(self, *args):
+        """测试中不写入任务面板。"""
+
+    def find_boxes(self, boxes, *, match, **kwargs):
+        """为真实剧情循环筛选当前帧可见文字。"""
+        return [box for box in boxes if self.matches(match, box)]
+
+    def _is_loading_frame(self, boxes):
+        """未知结果不是加载页。"""
+        return False
+
+    def click_relative(self, x, y):
+        """记录未知界面上的盲目点击。"""
+        self.blind_clicks.append((x, y))
+
+    def sleep(self, seconds):
+        """推进模拟时钟，测试不真实等待。"""
+        self.now += seconds
+
+    def next_frame(self):
+        """模拟每次取帧的有限耗时。"""
+        self.now += 0.1
 
     def wait_pop_up(self, **kwargs):
-        """要求结果页已关闭才接受流程完成。"""
-        assert self.state == "finished"
+        """只关闭奖励弹窗，不把点击失败的用餐结果页当作奖励。"""
+        if self.state == "reward":
+            self.state = "finished"
+
+    def is_free_layer(self, **kwargs):
+        """活动层必须显示完整 HUD。"""
+        return self.state == "finished" and self.hud_present
+
+    def log_warning(self, message):
+        self.warnings.append(message)
+
+    log_error = log_warning
 
     def back(self, **kwargs):
         """将模拟页面返回入口以支持再次检查。"""
@@ -170,7 +308,7 @@ class FoodScreen:
     def run(self):
         """用吃饭或饮品参数执行真实 do_food_flow 方法。"""
         return self.do_food_flow(
-            enter_func=lambda **kw: None,
+            enter_func=lambda **kw: self.entry_moves.append(kw),
             entry_match=re.compile("茶歇一刻" if self.drink else "美味烹调"),
             main_btn="制作" if self.drink else "下一步",
             second_btn="确认" if self.drink else "确认邀请",
@@ -183,6 +321,386 @@ class FoodScreen:
 class FoodFlowTest(unittest.TestCase):
     def test_existing_dish_is_cancelled_not_overwritten(self):
         """已有菜品生效时点「取消」当作今天已吃过，不点覆盖确认、不进邀请页。"""
+    def test_failed_result_uses_real_dialog_and_box_matchers(self):
+        """生产剧情循环和匹配器能从混合结束条件识别底部失败按钮。"""
+        from ok import BaseTask, Box
+
+        task = FoodScreen(overwrite=False)
+        boxes = [
+            Box(480, 510, 60, 30, name="失败"),
+            Box(450, 570, 150, 30, name="烹调熟练度+1"),
+            Box(620, 790, 100, 40, name="确认"),
+            Box(340, 790, 150, 40, name="返 回 烹 饪"),
+        ]
+        task.ocr = lambda **kwargs: boxes
+        task.find_boxes = BaseTask.find_boxes.__get__(task)
+        with patch.object(time, "time", lambda: task.now):
+            result = dialog_namespace["skip_dialogs"](
+                task,
+                end_match=["前往战役", re.compile(r"^\s*返\s*回\s*烹\s*饪\s*$")],
+                end_box=Box(0, 500, 1000, 500),
+                time_out=3,
+                has_dialog=False,
+                raise_if_not_found=False,
+            )
+        self.assertEqual([boxes[-1]], result)
+        self.assertEqual([], task.blind_clicks)
+
+    def test_exhausted_exit_rechecks_transient_missing_failed_page(self):
+        """退出前短暂漏读失败页时仍使用剩余预算重新识别并确认。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 100
+        read_page = task.wait_ocr
+        misses = [True]
+
+        def read(**kwargs):
+            """只在第三次烹饪后的首次退出检查漏读返回按钮。"""
+            if task.state == "cooking_failed" and task.cooking_attempts == 3 and misses:
+                misses.pop()
+                return None
+            return read_page(**kwargs)
+
+        task.wait_ocr = read
+        self.assertEqual("confirm", task.run())
+        self.assertEqual("finished", task.state)
+        self.assertNotIn("cooking_failed_result_blocked", task.screenshots)
+
+    def test_dropped_failed_exit_and_ocr_miss_retries_until_hud(self):
+        """退出点击丢失后的单帧漏读不能代替活动层 HUD 确认。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 100
+        task.result_clicks_dropped = 1
+        click, read_page = task.wait_click_ocr, task.wait_ocr
+        misses = []
+
+        def wait_click_ocr(**kwargs):
+            """丢失退出确认后，让下一次页面识别短暂超时。"""
+            dropped = task.state == "cooking_failed" and task.result_clicks_dropped > 0
+            result = click(**kwargs)
+            if dropped and task.matches(kwargs["match"], "确认"):
+                misses.append(True)
+            return result
+
+        def read(**kwargs):
+            """模拟点击之后的短暂 OCR 漏读，其余帧保持实际状态。"""
+            if task.state == "cooking_failed" and misses:
+                misses.pop()
+                return None
+            return read_page(**kwargs)
+
+        task.wait_click_ocr, task.wait_ocr = wait_click_ocr, read
+        self.assertEqual("confirm", task.run())
+        self.assertEqual("finished", task.state)
+        self.assertEqual(5, task.clicks.count("确认"))
+
+    def test_unknown_page_during_failed_exit_never_blindly_confirms(self):
+        """退出时页面持续未知，识别和确认都有界且不盲目点击。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 100
+        read_page = task.wait_ocr
+        reads = []
+        click = task.wait_click_ocr
+        exit_confirms = []
+
+        def read(**kwargs):
+            """耗尽烹饪次数后持续返回真实超时值。"""
+            if task.state == "cooking_failed" and task.cooking_attempts == 3:
+                reads.append(True)
+                return None
+            return read_page(**kwargs)
+
+        def click_ocr(**kwargs):
+            """记录未知页退出阶段的确认调用，确保不会盲点。"""
+            if task.state == "cooking_failed" and task.cooking_attempts == 3 and task.matches(kwargs["match"], "确认"):
+                exit_confirms.append(kwargs)
+            return click(**kwargs)
+
+        task.wait_ocr = read
+        task.wait_click_ocr = click_ocr
+        self.assertEqual("confirm", task.run())
+        self.assertEqual("cooking_failed", task.state)
+        self.assertEqual(3, task.clicks.count("确认"))
+        self.assertEqual([], exit_confirms)
+        self.assertEqual([], task.blind_clicks)
+        self.assertLessEqual(len(reads), 3)
+        self.assertIn("cooking_failed_result_blocked", task.screenshots)
+
+    def test_recipe_recheck_timeout_none_returns_failure_without_exception(self):
+        """真实 wait_ocr 超时返回 None 时，未知页仍正常记录失败。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.retry_menu_present = False
+        read_page = task.wait_ocr
+        task.wait_ocr = lambda **kwargs: read_page(**kwargs) or None
+        self.assertEqual("confirm", task.run())
+        self.assertIn("cooking_retry_menu_missing", task.screenshots)
+        self.assertEqual(1, task.cooking_attempts)
+
+    def test_unknown_cooking_result_returns_failure_without_blind_clicks(self):
+        """无法识别结果页时不盲点，也不抛出剧情跳过超时。"""
+        task = FoodScreen(overwrite=False)
+        task.unknown_result = True
+        self.assertEqual("confirm", task.run())
+        self.assertEqual([], task.blind_clicks)
+        self.assertEqual("unknown", task.state)
+
+    def test_recipe_becomes_visible_during_failure_page_recheck(self):
+        """配方页在初次等待结束后出现时，复查仍能继续做菜。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        read_page = task.wait_ocr
+        delayed = [True]
+
+        def wait_ocr(**kwargs):
+            """首次配方识别超时后，下一个有限复查帧显示下一步。"""
+            if task.state == "menu" and task.cooking_attempts == 1 and kwargs.get("match") == "下一步" and delayed:
+                delayed.pop()
+                return []
+            return read_page(**kwargs)
+
+        task.wait_ocr = wait_ocr
+        self.assertIs(True, task.run())
+        self.assertEqual(2, task.cooking_attempts)
+        self.assertEqual("finished", task.state)
+
+    def test_transient_entry_ocr_miss_still_allows_bounded_retry(self):
+        """交互未切页且入口瞬时漏读时，限时等待应容许饮品和用餐再次交互。"""
+
+        def run_scene(drink):
+            """为每个子场景创建独立状态，避免回调捕获循环变量。"""
+            task = FoodScreen(drink=drink)
+            click_entry, read_page = task.click_with_key, task.wait_ocr
+            entry_label = "茶歇一刻" if drink else "美味烹调"
+            entry_clicks, misses = [], []
+
+            def click(key, result):
+                """第一次交互丢失，并让下一帧入口识别短暂失败。"""
+                entry_clicks.append(result)
+                if len(entry_clicks) == 1:
+                    misses.append(True)
+                else:
+                    click_entry(key, result)
+
+            def read(**kwargs):
+                """只漏读一次原入口，其余文字仍反映真实模拟页面。"""
+                if task.state == "entry" and misses and task.matches(kwargs.get("match"), entry_label):
+                    misses.pop()
+                    return []
+                return read_page(**kwargs)
+
+            def wait(**kwargs):
+                """入口等待推进多个识别帧，不能等同于一次即时 OCR。"""
+                if task.matches(kwargs.get("match"), entry_label):
+                    for _ in range(3):
+                        if result := read(**kwargs):
+                            return result
+                    return []
+                return read_page(**kwargs)
+
+            task.click_with_key, task.ocr, task.wait_ocr = click, read, wait
+            self.assertIs(True, task.run())
+            self.assertEqual(2, len(entry_clicks))
+            self.assertEqual([], misses)
+
+        for drink in (False, True):
+            with self.subTest(drink=drink):
+                run_scene(drink)
+
+    def test_dropped_drink_entry_is_retried_while_entry_remains_visible(self):
+        """日志中 Alt 点击后仍停留茶歇入口时，应重试交互而非直接失败。"""
+        task = FoodScreen(drink=True)
+        original = task.click_with_key
+        entry_clicks = []
+
+        def drop_first_entry(key, result):
+            """丢失首次入口交互，第二次才切换到制作页。"""
+            entry_clicks.append(result)
+            if len(entry_clicks) > 1:
+                original(key, result)
+
+        task.click_with_key = drop_first_entry
+        self.assertIs(True, task.run())
+        self.assertEqual(2, len(entry_clicks))
+        self.assertEqual(["制作", "确认", "确认"], task.clicks)
+
+    def test_stuck_drink_entry_retries_are_bounded(self):
+        """入口始终可见但交互无效时，最多点击三次后失败。"""
+        task = FoodScreen(drink=True)
+        entry_clicks = []
+        task.click_with_key = lambda key, result: entry_clicks.append(result)
+        self.assertEqual("button", task.run())
+        self.assertEqual(3, len(entry_clicks))
+        self.assertEqual([], task.clicks)
+
+    def test_missing_drink_menu_on_unknown_page_does_not_reclick_entry(self):
+        """入口消失且制作页未知时，不再次发送入口交互。"""
+        task = FoodScreen(drink=True)
+        entry_clicks = []
+
+        def unknown_page(key, result):
+            """首次交互后切到没有原入口的未知页面。"""
+            entry_clicks.append(result)
+            task.state = "finished"
+
+        task.click_with_key = unknown_page
+        self.assertEqual("button", task.run())
+        self.assertEqual(1, len(entry_clicks))
+        self.assertEqual([], task.clicks)
+
+    def test_failed_cooking_returns_to_recipe_and_retries_to_success(self):
+        """失败后返回配方重做，整个流程只移动到入口一次。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        self.assertIs(True, task.run())
+        self.assertEqual("finished", task.state)
+        self.assertEqual(2, task.cooking_attempts)
+        self.assertEqual(1, task.clicks.count("返回烹饪"))
+        self.assertEqual(2, task.clicks.count("下一步"))
+        self.assertEqual([{"after_sleep": 1}], task.entry_moves)
+
+    def test_failed_result_from_dialog_skip_survives_next_ocr_miss(self):
+        """跳剧情已识别失败页时，不因下一帧漏读而放弃重做。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        read_page = task.ocr
+        misses = [True]
+
+        def ocr(**kwargs):
+            """仅丢弃失败结果页的一次返回按钮识别。"""
+            if task.state == "cooking_failed" and task.matches(kwargs.get("match"), "返回烹饪") and misses:
+                misses.pop()
+                return []
+            return read_page(**kwargs)
+
+        task.ocr = ocr
+        self.assertIs(True, task.run())
+        self.assertEqual(2, task.cooking_attempts)
+        self.assertEqual("finished", task.state)
+
+    def test_dropped_return_and_transient_ocr_miss_rechecks_failure_page(self):
+        """返回点击丢失且误以为失败页消失时，应重新识别并有限重试。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.return_clicks_dropped = 1
+        click, read_page = task.wait_click_ocr, task.ocr
+        misses = []
+
+        def wait_click_ocr(**kwargs):
+            """丢失第一次返回点击后模拟一次文字漏识别。"""
+            dropped = task.state == "cooking_failed" and task.return_clicks_dropped > 0
+            result = click(**kwargs)
+            if dropped and task.matches(kwargs["match"], "返回烹饪"):
+                misses.append(True)
+            return result
+
+        def ocr(**kwargs):
+            """下一次页面消失轮询短暂漏读返回按钮。"""
+            if task.state == "cooking_failed" and task.matches(kwargs.get("match"), "返回烹饪") and misses:
+                misses.pop()
+                return []
+            return read_page(**kwargs)
+
+        task.wait_click_ocr, task.ocr = wait_click_ocr, ocr
+        self.assertIs(True, task.run())
+        self.assertEqual(2, task.cooking_attempts)
+        self.assertEqual(2, task.clicks.count("返回烹饪"))
+        self.assertEqual("finished", task.state)
+
+    def test_failed_cooking_retry_repeats_invitation(self):
+        """每次重做均重新走邀请步骤（fork 遇到已有菜品生效只取消，这里用无生效菜品的场景）。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 2
+        self.assertIs(True, task.run())
+        self.assertEqual(3, task.cooking_attempts)
+        self.assertEqual(3, task.clicks.count("确认邀请"))
+        self.assertEqual([], task.unsafe_clicks)
+
+    def test_repeated_cooking_failures_are_bounded_and_leave_result_screen(self):
+        """三次失败后退出结果页并保留失败状态。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 100
+        self.assertEqual("confirm", task.run())
+        self.assertEqual(3, task.cooking_attempts)
+        self.assertEqual("finished", task.state)
+
+    def test_return_to_cooking_retries_dropped_click(self):
+        """返回点击丢失时在原结果页重试。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.return_clicks_dropped = 1
+        self.assertIs(True, task.run())
+        self.assertEqual(2, task.cooking_attempts)
+        self.assertEqual(2, task.clicks.count("返回烹饪"))
+
+    def test_blocked_return_button_does_not_start_another_cooking_attempt(self):
+        """无法返回配方时退出失败页，不盲目继续邀请。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.return_works = False
+        self.assertEqual("confirm", task.run())
+        self.assertEqual(1, task.cooking_attempts)
+        self.assertLessEqual(task.clicks.count("返回烹饪"), 3)
+        self.assertEqual("finished", task.state)
+
+    def test_exhausted_cooking_retries_dropped_exit_confirmation(self):
+        """退出失败页的确认点击丢失时仍进行有限重试。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 100
+        task.result_clicks_dropped = 1
+        self.assertEqual("confirm", task.run())
+        self.assertEqual(3, task.cooking_attempts)
+        self.assertEqual("finished", task.state)
+
+    def test_return_to_cooking_accepts_ocr_spaces(self):
+        """返回烹饪按钮支持 OCR 在汉字间插入空格。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.return_label = "返 回 烹 饪"
+        self.assertIs(True, task.run())
+        self.assertEqual(2, task.cooking_attempts)
+
+    def test_return_to_unknown_page_does_not_repeat_invitation(self):
+        """无法确认配方页时停止重做并避免未知页面点击。"""
+        task = FoodScreen(overwrite=False)
+        task.cooking_failures = 1
+        task.retry_menu_present = False
+        self.assertEqual("confirm", task.run())
+        self.assertEqual(1, task.cooking_attempts)
+        self.assertEqual(1, task.clicks.count("确认邀请"))
+
+    def test_meal_result_retries_dropped_confirmation(self):
+        """确认被识别和点击，但游戏未响应时，需要重新确认。"""
+        task = FoodScreen(overwrite=False)
+        task.result_clicks_dropped = 1
+        self.assertIs(True, task.run())
+        self.assertEqual("finished", task.state)
+        self.assertEqual(3, task.clicks.count("确认"))
+
+    def test_meal_result_stuck_is_failure(self):
+        task = FoodScreen(overwrite=False)
+        task.result_clicks_dropped = 100
+        self.assertEqual("confirm", task.run())
+        self.assertEqual("result", task.state)
+        self.assertLessEqual(task.clicks.count("确认"), 4)
+        self.assertIn("meal_result_blocked", task.screenshots)
+
+    def test_meal_result_missing_confirm_is_failure(self):
+        task = FoodScreen(overwrite=False)
+        task.result_confirm_label = "确认邀请"
+        self.assertEqual("confirm", task.run())
+        self.assertEqual("result", task.state)
+
+    def test_meal_result_requires_activity_hud(self):
+        task = FoodScreen(overwrite=False)
+        task.hud_present = False
+        self.assertEqual("confirm", task.run())
+
+    def test_meal_reward_popup_is_closed_before_finishing(self):
+        task = FoodScreen(overwrite=False)
+        task.reward_popup = True
+        self.assertIs(True, task.run())
+        self.assertEqual("finished", task.state)
+
         task = FoodScreen()
         self.assertIs(True, task.run())
         self.assertEqual(["下一步", "取消"], task.clicks)
