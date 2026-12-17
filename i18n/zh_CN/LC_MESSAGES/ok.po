@@ -251,6 +251,7 @@ msgstr "删除任务"
 
 msgid "Are you sure you want to delete task"
 msgstr "确定要删除任务"
+
 msgid "拂晓之光补给包奖励"
 msgstr "拂晓之光补给包奖励"
 
@@ -612,6 +613,7 @@ msgstr "最后按这些键，逗号分隔，键:秒 表示按住多久，如 f2 
 
 msgid "把当前画面全部 OCR 一遍，文字写进日志，截图存到 screenshots/调试工具/"
 msgstr "把当前画面全部 OCR 一遍，文字写进日志，截图存到 screenshots/调试工具/"
+
 msgid "用 Interception 驱动产生真实鼠标点击（能过新手引导、活动层等只认真实输入的界面）；绑定不到设备时自动退回 PostMessage。关掉则始终用 PostMessage"
 msgstr "用 Interception 驱动产生真实鼠标点击（能过新手引导、活动层等只认真实输入的界面）；绑定不到设备时自动退回 PostMessage。关掉则始终用 PostMessage"
 
@@ -710,3 +712,21 @@ msgstr "看心智回溯"
 
 msgid "活动「剧情」页签左边有「心智回溯」（第 8 期起）时，把能看的剧情一条条播放（跳过）领抽卡资源\n开着「推完继续下一个活动」时，推完还会把列表上右上角带「!」（奖励没领完）的活动逐个进去领章节奖励和心智回溯"
 msgstr "活动「剧情」页签左边有「心智回溯」（第 8 期起）时，把能看的剧情一条条播放（跳过）领抽卡资源\n开着「推完继续下一个活动」时，推完还会把列表上右上角带「!」（奖励没领完）的活动逐个进去领章节奖励和心智回溯"
+
+msgid "社区每日"
+msgstr "社区每日"
+
+msgid "用户名"
+msgstr "用户名"
+
+msgid "密码"
+msgstr "密码"
+
+msgid "自动完成社区每日任务（需填写用户名和密码）"
+msgstr "自动完成社区每日任务（需填写用户名和密码）"
+
+msgid "散爆社区账号（直接填写手机号或邮箱，兼容旧版加密 account_name）"
+msgstr "散爆社区账号（直接填写手机号或邮箱，兼容旧版加密 account_name）"
+
+msgid "散爆社区密码（直接填写明文密码，兼容旧版加密 passwd）"
+msgstr "散爆社区密码（直接填写明文密码，兼容旧版加密 passwd）"

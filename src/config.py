@@ -76,9 +76,9 @@ config = {
         ["src.tasks.ClearMapTask", "ClearMapTask"],
         ["src.tasks.EventMapTask", "EventMapTask"],
         ["src.tasks.TestStartGame", "TestStartGame"],
-        ["src.tasks.TestTask", "TestTask"],
+        ["src.tasks.TestTask", "TestTask"],  # 旧计划的 -t 6 占位（fork 多了 EventMapTask），禁止复用
         ["src.tasks.DebugTask", "DebugTask"],
-        ["ok", "DiagnosisTask"],
+        ["src.tasks.DiagnosisTask", "DiagnosisTask"],
     ],
     "trigger_tasks": [  # 循环触发的任务
         ["src.tasks.TemplateMonitorTask", "TemplateMonitorTask"],

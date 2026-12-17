@@ -83,6 +83,7 @@ msgstr "Mail"
 
 msgid "领任务"
 msgstr "Claim Missions"
+
 msgid "Daily"
 msgstr "Daily"
 
@@ -250,6 +251,7 @@ msgstr "Delete Task"
 
 msgid "Are you sure you want to delete task"
 msgstr "Are you sure you want to delete task"
+
 msgid "拂晓之光补给包奖励"
 msgstr "Daybreak Supply Pack reward"
 
@@ -615,6 +617,7 @@ msgstr "Finally press these keys, comma separated; key:seconds holds the key, e.
 
 msgid "把当前画面全部 OCR 一遍，文字写进日志，截图存到 screenshots/调试工具/"
 msgstr "OCR the whole screen, write the text to the log and save the screenshot under screenshots/调试工具/"
+
 msgid "用 Interception 驱动产生真实鼠标点击（能过新手引导、活动层等只认真实输入的界面）；绑定不到设备时自动退回 PostMessage。关掉则始终用 PostMessage"
 msgstr "Use the Interception driver for real mouse clicks (needed for tutorials, the Free Time layer and other screens that only accept real input); falls back to PostMessage when no device can be bound. When off, always use PostMessage"
 
@@ -713,3 +716,21 @@ msgstr "Watch Mind Replay"
 
 msgid "活动「剧情」页签左边有「心智回溯」（第 8 期起）时，把能看的剧情一条条播放（跳过）领抽卡资源\n开着「推完继续下一个活动」时，推完还会把列表上右上角带「!」（奖励没领完）的活动逐个进去领章节奖励和心智回溯"
 msgstr "When the event Story tab has \"Mind Replay\" on the left (from the 8th event on), play (skip) each available story to collect gacha currency\nWith \"Continue with the next event\" on, after pushing it also visits every event marked \"!\" in the list (rewards left) to claim chapter rewards and Mind Replay"
+
+msgid "社区每日"
+msgstr "Community Daily"
+
+msgid "用户名"
+msgstr "Account"
+
+msgid "密码"
+msgstr "Password"
+
+msgid "自动完成社区每日任务（需填写用户名和密码）"
+msgstr "Automatically complete daily community tasks (requires account and password)"
+
+msgid "散爆社区账号（直接填写手机号或邮箱，兼容旧版加密 account_name）"
+msgstr "Sunborn community account (phone number or email; legacy encrypted account_name is also supported)"
+
+msgid "散爆社区密码（直接填写明文密码，兼容旧版加密 passwd）"
+msgstr "Sunborn community password (plaintext password; legacy encrypted passwd is also supported)"
