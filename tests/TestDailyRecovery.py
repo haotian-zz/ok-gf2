@@ -82,6 +82,10 @@ class DailyRecoveryTest(unittest.TestCase):
                 """fork 的 is_main 会离开任务结算页，这里没有。"""
                 return False
 
+            def _hold_esc(self):
+                """fork 的 is_main 按 ESC 前会看主页是不是还在淡入，这里不用等。"""
+                return False
+
             def visible(self):
                 if self.state == "home":
                     return ["整备室", "公共区", "活动层", "招募"]
