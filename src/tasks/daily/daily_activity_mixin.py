@@ -14,6 +14,7 @@ from src.tasks.daily.daily_common_mixin import (
     middle_chapter_re,
     up_chapter_re,
 )
+from src.tasks.EventMapTask import EventMapTask
 
 activity_time_re = re.compile(r"^(\d+)\s*(?:天|days?)\s*(\d+)\s*(?:小时|hours?)", re.I)
 # 今天已经吃过/喝过时，点「下一步/制作」会弹「提示：当前已有 章鱼小丸子 生效中，是否确认更换?」
@@ -973,6 +974,20 @@ class DailyActivityMixin:
         self.press_keys_sequence(["s"], [down_time], sleep_between=0)
         if after_sleep and after_sleep > 0:
             self.sleep(after_sleep)
+
+    def push_current_event(self):
+        """
+        当期活动的剧情、物资还没推到 100% 就先推图，后面的「活动自律」才有关可打。
+        实录 2026-12-25：天命终轨刚开时「活动自律」只有「需要完成前置关卡」，单独跑了一次推图才打通；用户要求以后每期自动推，物资也推。
+        """
+        self.info_set("current_task", "push_current_event")
+        cards, unfinished = self.get_task_by_class(EventMapTask).push_current_for_daily(self)
+        if not cards:
+            return "已跳过"
+        if unfinished:
+            self.info_set("当期活动推图", f"待核查：{'、'.join(unfinished)} 还没到 100%")
+            return "待核查"
+        return True
 
     def activity(self):
         activity_wuzi_names = [name.strip() for name in str(self.config.get("当前物资关卡名称")).split("-")]

@@ -313,6 +313,7 @@ class LimitedEventSweepTest(unittest.TestCase):
         task.width, task.height = W, H
         task.crash_resume = False
         task.config = {}
+        task.host_task = None
         task.scan_maps.return_value = [(SimpleNamespace(name="DT-1-2"), {"DT-1-2"})]
         task.ocr.side_effect = lambda *a, **k: boxes(screen)
         task.clear_chapter.return_value = (1, ["DT-1-3"])
@@ -427,6 +428,34 @@ class CurrentEventSweepTest(unittest.TestCase):
     def test_only_current_scope_never_touches_past_list(self):
         task = Mock()
         task.config = {"推哪些活动": "只推当期"}
+        task.host_task = None
+        self.methods["_run_sweep"](task)
+        task.push_current_events.assert_called_once()
+        task.enter_next_event.assert_not_called()
+
+    def test_unfinished_cards_are_reported(self):
+        """推到 100% 的不算没推完；一关都没推动的算。已经 100% 的卡不再点进去。"""
+        task = self.make_task(
+            [
+                [("上篇", 100, 100), ("中篇", 0, 0), ("下篇", 75, 0)],
+                [("中篇", 0, 0)],
+                [("中篇", 100, 100)],
+                [("下篇", 75, 0)],
+                [("下篇", 75, 0)],
+                [],
+            ],
+            [5, 0],
+        )
+        self.methods["push_current_events"](task)
+        self.assertEqual(task.current_cards, ["上篇", "中篇", "下篇"])
+        self.assertEqual(task.current_unfinished, ["下篇"])
+        self.assertEqual([c.args[1] for c in task.push_current_card.call_args_list], ["中篇", "下篇"])
+
+    def test_daily_host_forces_current_scope(self):
+        """一键日常带着跑时只推当期，不管「推哪些活动」选了什么。"""
+        task = Mock()
+        task.config = {"推哪些活动": "只推往期"}
+        task.host_task = object()
         self.methods["_run_sweep"](task)
         task.push_current_events.assert_called_once()
         task.enter_next_event.assert_not_called()
@@ -440,6 +469,56 @@ class CurrentEventSweepTest(unittest.TestCase):
         task.enter_current_card.return_value = True
         self.assertTrue(self.methods["reenter_from_chapter_select"](task))
         task.on_event_list.assert_not_called()
+
+
+class DailyHostTest(unittest.TestCase):
+    """一键日常带着推图：进展要转给一键日常，不然它的看门狗 4 分钟后会把整个日常停掉。"""
+
+    def setUp(self):
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EventMapTask")
+        names = ("push_current_for_daily", "_touch_progress", "start_watchdog")
+        body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.calls = calls = []
+
+        class Base:
+            def _touch_progress(self):
+                calls.append("touch")
+
+            def start_watchdog(self):
+                calls.append("watchdog")
+
+        node = ast.ClassDef(name="Push", bases=[ast.Name("Base", ast.Load())], keywords=[], body=body, decorator_list=[])
+        scope = {"Base": Base}
+        module = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+        exec(compile(module, str(source), "exec"), scope)
+        self.task = scope["Push"]()
+        self.task.host_task = None
+
+    def test_progress_goes_to_host_and_own_watchdog_stays_off(self):
+        host = Mock()
+
+        def run(cls):
+            self.assertIs(cls, type(self.task))
+            self.task.start_watchdog()
+            self.task._touch_progress()
+            self.task.current_cards.append("上篇")
+
+        host.run_task_by_class.side_effect = run
+        self.assertEqual(self.task.push_current_for_daily(host), (["上篇"], []))
+        host._touch_progress.assert_called_once()
+        self.assertEqual(self.calls, ["touch"])
+        self.assertIsNone(self.task.host_task)
+
+    def test_host_is_released_after_an_error(self):
+        host = Mock()
+        host.run_task_by_class.side_effect = RuntimeError("打输了")
+        with self.assertRaises(RuntimeError):
+            self.task.push_current_for_daily(host)
+        self.assertIsNone(self.task.host_task)
+
+    def test_standalone_run_keeps_its_watchdog(self):
+        self.task.start_watchdog()
+        self.assertEqual(self.calls, ["watchdog"])
 
 
 if __name__ == "__main__":

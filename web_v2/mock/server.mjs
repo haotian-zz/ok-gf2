@@ -15,6 +15,7 @@ const dailyKeys = [
   ['邮件', true, 'boolean'],
   ['情报和战前补给', true, 'boolean'],
   ['闪耀星愿', false, 'boolean'],
+  ['当期活动推图', true, 'boolean'],
   ['活动自律', true, 'boolean'],
   ['当前物资关卡名称', '物资关卡-5', 'text', { sub_config: true, description: '活动里要刷的物资关卡名' }],
   ['探索领取', true, 'boolean'],

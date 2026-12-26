@@ -259,12 +259,39 @@ class EventMapTask(ClearMapTask):
         self.event_name = None
         self.current_event = None  # 正在推的当期活动卡名；不为空时恢复现场走当期活动主页，不去往期列表
         self.skipped_events = []  # 这次推过 / 推不动的活动，不再回头选
+        self.host_task = None  # 一键日常带着跑时是 DailyTask，见 push_current_for_daily
+        self.current_cards = []  # 这次见到的当期活动剧情卡名
+        self.current_unfinished = []  # 其中推完还不到 100% 的
+
+    # ------------------------------------------------------------------ 一键日常
+    def push_current_for_daily(self, host):
+        """
+        一键日常里推当期活动：只推当期，不管「推哪些活动」怎么选。返回 (见到的剧情卡, 没推到 100% 的剧情卡)。
+        执行器里在跑的是一键日常，它的看门狗只看它自己的进展，所以这里的进展都转给它；本任务自己的看门狗不起
+        （停的是本任务，拦不住一键日常）。
+        """
+        self.host_task = host
+        self.current_cards, self.current_unfinished = [], []
+        try:
+            host.run_task_by_class(type(self))
+        finally:
+            self.host_task = None
+        return list(self.current_cards), list(self.current_unfinished)
+
+    def _touch_progress(self):
+        super()._touch_progress()
+        if host := getattr(self, "host_task", None):
+            host._touch_progress()
+
+    def start_watchdog(self, *args, **kwargs):
+        if self.host_task is None:
+            super().start_watchdog(*args, **kwargs)
 
     # ------------------------------------------------------------------ 主流程
     def _run_sweep(self):
         self.event_name = None
         self.current_event = None
-        scope = self.config.get("推哪些活动") or EVENT_SCOPES[0]
+        scope = EVENT_SCOPES[1] if self.host_task else self.config.get("推哪些活动") or EVENT_SCOPES[0]
         if scope != EVENT_SCOPES[0]:
             self.push_current_events()
             if scope == EVENT_SCOPES[1]:
@@ -330,13 +357,16 @@ class EventMapTask(ClearMapTask):
         实录 2026-12-25：新一期活动没打过时，一键日常的「活动自律」点物资最后一关只有「需要完成前置关卡」，要先把关卡打通。
         """
         total, index = 0, 0
+        self.current_cards, self.current_unfinished = [], []
         while cards := self.open_current_event_home(index):
             self.debug_shot("current_event_home", [c[1] for c in cards])
             self.log_info(
                 "当期活动: " + "，".join(f"{name} 剧情{s}% 物资{w}%" for name, _, s, w in cards), notify=True
             )
-            for name in [c[0] for c in cards]:
-                total += self.push_current_card(index, name)
+            for name, _, story, supply in cards:
+                self.current_cards.append(name)
+                if min(story, supply) < 100:
+                    total += self.push_current_card(index, name)
             index += 1
         if not index:
             self.debug_shot("current_event_missing")
@@ -345,8 +375,9 @@ class EventMapTask(ClearMapTask):
         self.log_info(f"当期活动推图完成, 本次推进 {total} 关", notify=True)
 
     def push_current_card(self, index, name):
-        """推一张剧情卡，返回推进的关数。"""
+        """推一张剧情卡，返回推进的关数；没到 100% 的记进 current_unfinished。"""
         total, count = 0, None
+        self.current_unfinished.append(name)
         for round_no in range(CURRENT_ROUNDS + 1):
             card = self.find_current_card(self.open_current_event_home(index), name)
             if not card:
@@ -355,6 +386,7 @@ class EventMapTask(ClearMapTask):
             _, box, story, supply = card
             if min(story, supply) >= 100:
                 self.log_info(f"当期活动「{name}」剧情、物资都是 100%（本次推进 {total} 关）", notify=True)
+                self.current_unfinished.remove(name)
                 break
             if count == 0 or round_no == CURRENT_ROUNDS:
                 self.log_info(

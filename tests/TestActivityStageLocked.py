@@ -101,5 +101,23 @@ class ActivityFlowTest(unittest.TestCase):
         task.fast_combat.assert_called_once_with(set_cost=1, battle_max=6, activity=True)
 
 
+class PushCurrentEventTest(unittest.TestCase):
+    def push(self, cards, unfinished):
+        task = Mock()
+        task.get_task_by_class.return_value.push_current_for_daily.return_value = (cards, unfinished)
+        return method("push_current_event", EventMapTask=object)(task)
+
+    def test_result_follows_what_is_left(self):
+        self.assertIs(self.push(["上篇"], []), True)
+        self.assertEqual(self.push(["上篇", "下篇"], ["下篇"]), "待核查")
+        self.assertEqual(self.push([], []), "已跳过")
+
+    def test_runs_right_before_the_sweep(self):
+        tree = ast.parse(Path("src/tasks/DailyTask.py").read_text(encoding="utf-8"))
+        plan = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "build_task_plan")
+        names = [t.elts[0].value for t in ast.walk(plan) if isinstance(t, ast.Tuple)]
+        self.assertEqual(names.index("当期活动推图") + 1, names.index("活动自律"))
+
+
 if __name__ == "__main__":
     unittest.main()
