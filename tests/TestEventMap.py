@@ -338,5 +338,99 @@ class LimitedEventSweepTest(unittest.TestCase):
         task.finish_chapter.assert_called_once()
 
 
+# 实录 2026-12-25 天命终轨活动主页（文本是日志里的 OCR 结果，卡名位置按进度框 (544,1328) 往上排）
+CURRENT_HOME = [
+    ("挑战模式·上篇", 1700, 1250),
+    ("挑战模式·下篇", 2150, 1250),
+    ("天命终轨", 120, 1180),
+    ("天命终轨·上篇", 470, 1270),
+    ("天命终轨·下篇", 1000, 1270),
+    ("剧情0%物资0%", 470, 1310),
+    ("剧情0%物资09", 1000, 1310),
+    ("未开启", 1000, 1350),
+    ("驶离既定的终轨，无需再向命运追问前路。", 60, 1380),
+]
+
+
+class CurrentEventCardsTest(unittest.TestCase):
+    def test_reads_story_cards_only(self):
+        cards = ns["current_event_cards"](boxes(CURRENT_HOME), W, H)
+        self.assertEqual([(c[0], c[2], c[3]) for c in cards], [("天命终轨·上篇", 0, 0), ("天命终轨·下篇", 0, 0)])
+
+    def test_percent_misread_as_nine(self):
+        for text, want in (("09", 0), ("0", 0), ("100", 100), ("509", 50), ("36", 36)):
+            self.assertEqual(ns["clamp_percent"](text), want)
+
+    def test_missing_title_still_returns_card(self):
+        cards = ns["current_event_cards"](boxes([("剧情75% 物资100%", 470, 1310)]), W, H)
+        self.assertEqual([(c[0], c[2], c[3]) for c in cards], [("第1张", 75, 100)])
+
+
+class CurrentEventSweepTest(unittest.TestCase):
+    def setUp(self):
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EventMapTask")
+        names = ("_run_sweep", "push_current_events", "push_current_card", "reenter_from_chapter_select")
+        body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.methods = dict(ns)
+        exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), self.methods)
+
+    def make_task(self, homes, counts):
+        """homes: 每次打开活动主页读到的 [(卡名, 剧情%, 物资%)]，[] 表示没有更多活动。"""
+        task = Mock()
+        homes = iter(homes)
+        task.open_current_event_home.side_effect = lambda index=0: [
+            (n, SimpleNamespace(name=n), s, w) for n, s, w in next(homes)
+        ]
+        task.find_current_card.side_effect = lambda cards, name: next((c for c in cards if c[0] == name), None)
+        task.enter_current_card.return_value = True
+        task.clear_chapter.side_effect = [(c, []) for c in counts]
+        task.push_current_card.side_effect = lambda index, name: self.methods["push_current_card"](task, index, name)
+        return task
+
+    def test_push_until_full_then_next_card(self):
+        task = self.make_task(
+            [
+                [("上篇", 0, 0), ("下篇", 0, 0)],
+                [("上篇", 0, 0), ("下篇", 0, 0)],
+                [("上篇", 100, 100), ("下篇", 0, 0)],
+                [("上篇", 100, 100), ("下篇", 0, 0)],
+                [("上篇", 100, 100), ("下篇", 100, 100)],
+                [],
+            ],
+            [10, 8],
+        )
+        self.methods["push_current_events"](task)
+        self.assertEqual(task.clear_chapter.call_count, 2)
+        self.assertIsNone(task.current_event)
+
+    def test_stops_when_a_round_pushes_nothing(self):
+        task = self.make_task([[("上篇", 75, 0)], [("上篇", 75, 0)]], [0])
+        self.assertEqual(self.methods["push_current_card"](task, 0, "上篇"), 0)
+        self.assertEqual(task.clear_chapter.call_count, 1)
+
+    def test_locked_card_is_left_alone(self):
+        task = self.make_task([[("下篇", 0, 0)]], [])
+        task.enter_current_card.return_value = False
+        self.assertEqual(self.methods["push_current_card"](task, 0, "下篇"), 0)
+        task.clear_chapter.assert_not_called()
+
+    def test_only_current_scope_never_touches_past_list(self):
+        task = Mock()
+        task.config = {"推哪些活动": "只推当期"}
+        self.methods["_run_sweep"](task)
+        task.push_current_events.assert_called_once()
+        task.enter_next_event.assert_not_called()
+
+    def test_recovery_goes_back_to_current_card(self):
+        """推当期活动时丢了地图：点回活动主页上的同一张卡，不去往期活动列表。"""
+        task = Mock()
+        task.current_event = (0, "上篇")
+        task.read_current_cards.return_value = [("上篇", SimpleNamespace(name="x"), 10, 0)]
+        task.find_current_card.side_effect = lambda cards, name: cards[0]
+        task.enter_current_card.return_value = True
+        self.assertTrue(self.methods["reenter_from_chapter_select"](task))
+        task.on_event_list.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -711,6 +711,21 @@ msgstr "Continue with the next event"
 msgid "当前活动推完（或剩下的关都推不动）后，回往期活动列表进下一个完成度不到 100% 的活动继续推"
 msgstr "When the current event is cleared (or the remaining stages cannot be pushed), go back to the past event list and continue with the next event below 100%"
 
+msgid "推哪些活动"
+msgstr "Which events to push"
+
+msgid "只推往期"
+msgstr "Past events only"
+
+msgid "只推当期"
+msgstr "Current event only"
+
+msgid "先当期后往期"
+msgstr "Current event, then past events"
+
+msgid "只推往期：按往期活动列表从左往右推\n只推当期：从主页「限时开启」进正在开启的活动，把剧情、物资进度不到 100% 的每一张卡（上篇 / 下篇）推完\n先当期后往期：当期推完再推往期"
+msgstr "Past events only: go through the past event list from left to right\nCurrent event only: open the running event from \"Limited-Time\" on the home screen and push every card (part 1 / part 2) whose story or supply progress is below 100%\nCurrent event, then past events: push the current event first, then the past events"
+
 msgid "看心智回溯"
 msgstr "Watch Mind Replay"
 
