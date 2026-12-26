@@ -34,6 +34,7 @@ EVENT_TITLE_DY = (0.02, 0.07)  # 活动名中心在「完成度」中心上方�
 # 当期活动主页（主页「限时开启」→「开启中」）上，每张剧情卡下面写「剧情0%物资0%」，卡名在它上面一点
 current_percent_re = re.compile(r"剧\s*情\s*(\d{1,3})\s*[%9]?\s*物\s*资\s*(\d{1,3})\s*%?")
 CURRENT_TITLE_DY = (0.0, 0.09)  # 卡名中心在进度中心上方多远（画面高的比例）
+CURRENT_CLOSED_DY = 0.07  # 卡片还没开放时，进度上方或下方这么近有「未开启」
 CURRENT_TITLE_DX = 0.12  # 卡名和进度中心 x 相差不超过画面宽的这个比例
 CURRENT_ROUNDS = 3  # 一张卡最多推几轮（每轮推完回主页核对百分比）
 EVENT_SCOPES = ("只推往期", "只推当期", "先当期后往期")
@@ -96,13 +97,17 @@ def current_event_cards(boxes, width, height):
     当期活动主页上的剧情卡：每个「剧情x%物资y%」配上它上面最近的卡名，返回 [(卡名, 进度框, 剧情%, 物资%)]，按 x 从左到右。
     同一页还有「挑战模式·上篇」这类卡，没有这种进度，不会配进来。
     实录 2026-12-25「天命终轨」（2560x1440）：「天命终轨·上篇」「天命终轨·下篇」，都是「剧情0%物资0%」。
+    还没开放的卡（进度旁边写着「未开启」，下篇就是）不返回：点它进不了地图，会停在活动主页干等 2 分钟。
     """
     out = []
+    closed = [_center(t) for t in boxes if "未开启" in (t.name or "")]
     for p in boxes:
         m = current_percent_re.search(p.name or "")
         if not m:
             continue
         px, py = _center(p)
+        if any(abs(x - px) < CURRENT_TITLE_DX * width and abs(y - py) < CURRENT_CLOSED_DY * height for x, y in closed):
+            continue
         above = [
             t
             for t in boxes
