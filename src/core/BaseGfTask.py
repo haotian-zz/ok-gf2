@@ -117,6 +117,9 @@ def settlement_exp_page(names):
 title_start_re = re.compile(r"点击开始")
 story_skip_re = re.compile(r"跳过")  # 剧情对话右上角的「跳过 / 全部跳过」（可能和「自动」连成一个框）
 main_marks = ["整备室", "公共区", "活动层", re.compile("招募")]  # 主页右侧的入口文字  # 标题页底部的「点击开始」
+home_nav_names = ("巡录", "编队", "活动", "委托", "班组")  # 主页右下角一排入口，淡入时比右侧的整备室/活动层早出来
+HOME_FADE_HOLD = 5  # 主页还在淡入时，最多连续等这么多轮不按 ESC
+NO_TEXT_HOLD = 2  # 画面上没有中文时，先等这么多轮再开始按 ESC / 点画面
 GAME_LAUNCH_MAIN_TIMEOUT = 150  # 秒：从拉起游戏到进入主页的上限（实机：启动到标题约 50 秒，再加公告弹窗）
 GAME_FRESH_SECONDS = 180  # 秒：游戏进程比这更新，就当成刚被框架拉起、还停在启动/标题页，要走一遍进主页
 # 游戏更新当天启动时，标题页前先下载资源「下载资源 [1.53GB/2.95GB]  35MB/S」
@@ -127,6 +130,20 @@ DOWNLOAD_STALL = 180  # 秒：下载进度这么久没变，就不再因为下�
 DOWNLOAD_MAX_WAIT = 1800  # 秒：一次回主页里因为下载最多顺延这么久
 GAME_CRASH_RETRIES = 3  # 一次任务里游戏进程中途没了（崩溃/被关）时，重新拉起再从头跑的次数上限
 GAME_ALIVE_CHECK_INTERVAL = 10  # 秒：next_frame 里隔这么久查一次游戏进程还在不在
+
+
+def esc_hold_state(names):
+    """
+    回主页时画面上的文字 -> 现在该不该按 ESC：
+    "fading" = 主页正在淡入（右下角入口出来了，右侧入口还没出来），"no_text" = 一个中文都没有（转场，或贺卡这类纯图画面），
+    None = 普通页面，照常按 ESC。
+    """
+    names = [n for n in names if n]
+    if sum(any(nav in n for n in names) for nav in home_nav_names) >= 3:
+        return "fading"
+    if not any(re.search(r"[\u4e00-\u9fff]", n) for n in names):
+        return "no_text"
+    return None
 
 
 class GameCrashed(Exception):
@@ -159,7 +176,9 @@ def _with_game_started(run):
             except Exception as e:
                 if attempt >= GAME_CRASH_RETRIES or not self._game_gone():
                     raise
-                self.log_info(f"游戏进程没了（崩溃或被关闭，{type(e).__name__}），重新拉起游戏后从头接着跑", notify=True)
+                self.log_info(
+                    f"游戏进程没了（崩溃或被关闭，{type(e).__name__}），重新拉起游戏后从头接着跑", notify=True
+                )
 
     wrapped._ensures_game = True
     return wrapped
@@ -1430,7 +1449,9 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
         )
         self.debug_shot("battle_entry", result)
         if not result:
-            raise RuntimeError("2 分钟内没进入部署界面（没等到作战开始/行动结束/继续前进），已停止，看 battle_entry 截图")
+            raise RuntimeError(
+                "2 分钟内没进入部署界面（没等到作战开始/行动结束/继续前进），已停止，看 battle_entry 截图"
+            )
         if result[0].name != "继续前进":
             self._continue_streak = 0
         if result and result[0].name == "继续前进":
@@ -1734,6 +1755,7 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 self.click(overlay, after_sleep=1)
                 return False
             self._cancel_streak = 0
+            self._esc_hold_state = None
             return True
         if self._handle_restart_required():
             return False
@@ -1788,9 +1810,51 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
             ):
                 self.click(result, after_sleep=2)
                 return False
+            if self._hold_esc():
+                self.next_frame()
+                return False
             self.back(after_sleep=2)
         self.next_frame()
         return False
+
+    def _hold_esc(self):
+        """
+        回主页时按 ESC 之前看一眼画面，返回 True 表示这一轮不按 ESC。
+
+        实录 2026-12-25：主页的入口从上到下慢慢淡入，右下角的「巡录…班组」先出来，右侧的「整备室/活动层/招募」后出来。
+        脚本在淡入到一半时没认出主页就按 ESC，把主页退成了个人信息页，点返回又重新淡入，一直循环到超时，一天失败 5 项。
+        实录 2026-12-24：登录后弹出一张圣诞贺卡，整屏没有文字，ESC 关不掉，两次都卡到 150 秒超时。
+        纯图画面先等两轮（可能只是转场），之后 ESC、点中间、ESC、横着拖一下轮流试；画面上没有字，不会点到购买之类的按钮。
+        """
+        state = esc_hold_state([getattr(b, "name", "") for b in self.ocr() or []])
+        if state != getattr(self, "_esc_hold_state", None):
+            self._esc_hold_state, self._esc_hold_count = state, 0
+        if state is None:
+            return False
+        self._esc_hold_count += 1
+        count = self._esc_hold_count
+        if state == "fading":
+            if count > HOME_FADE_HOLD:
+                return False
+            self.log_info(f"主页入口还在淡入，先不按 ESC（{count}/{HOME_FADE_HOLD}）", notify=False)
+            self.sleep(1)
+            return True
+        if count <= NO_TEXT_HOLD:
+            self.sleep(1)
+            return True
+        step = (count - NO_TEXT_HOLD - 1) % 4
+        if step in (0, 2):
+            return False
+        if count == NO_TEXT_HOLD + 2:
+            self.debug_shot("no_text_page")
+        if step == 1:
+            self.log_info("画面上没有文字，ESC 也关不掉，点一下画面中间", notify=False)
+            self.click(0.5, 0.5, after_sleep=2)
+        else:
+            self.log_info("画面上没有文字，ESC 和点击都关不掉，横着拖一下", notify=False)
+            self.swipe_relative(0.35, 0.5, 0.65, 0.5, duration=0.6)
+            self.sleep(2)
+        return True
 
     def click(
         self,
