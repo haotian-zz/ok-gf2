@@ -31,6 +31,12 @@ challenge_notice_re = re.compile(r"挑战模式仅在当前活动期间")  # 当
 LIMITED_MODE_MAX_Y = 0.12  # 模式名在画面最上面这一条里（画面高的比例）
 EVENT_TITLE_DX = 0.08  # 活动名在「完成度」正上方：中心 x 相差不超过画面宽的这个比例
 EVENT_TITLE_DY = (0.02, 0.07)  # 活动名中心在「完成度」中心上方多远（画面高的比例）
+# 当期活动主页（主页「限时开启」→「开启中」）上，每张剧情卡下面写「剧情0%物资0%」，卡名在它上面一点
+current_percent_re = re.compile(r"剧\s*情\s*(\d{1,3})\s*[%9]?\s*物\s*资\s*(\d{1,3})\s*%?")
+CURRENT_TITLE_DY = (0.0, 0.09)  # 卡名中心在进度中心上方多远（画面高的比例）
+CURRENT_TITLE_DX = 0.12  # 卡名和进度中心 x 相差不超过画面宽的这个比例
+CURRENT_ROUNDS = 3  # 一张卡最多推几轮（每轮推完回主页核对百分比）
+EVENT_SCOPES = ("只推往期", "只推当期", "先当期后往期")
 EVENT_LIST_DRAG = (0.75, 0.35)  # 拖活动列表时按住的起止 x（相对宽），一次挪两张多卡片，不会跳过
 EVENT_LIST_Y = 0.45  # 拖列表的高度：卡片立绘中间
 EVENT_LIST_SAME_X = 0.02  # 拖列表前后同一张卡片 x 差不超过画面宽的这个比例，算没挪动
@@ -72,6 +78,42 @@ def event_cards(boxes, width, height):
             title = min(above, key=lambda t: py - _center(t)[1])
             out.append((title, min(int(m.group(1)), 100)))
     return sorted(out, key=lambda c: c[0].x)
+
+
+def clamp_percent(text):
+    """
+    进度百分数。「%」常被读成 9（实录 2026-12-25「物资0%」读成「物资09」）：带前导 0 的一律是 0，
+    超过 100 的去掉末位（「50%」读成「509」）。
+    """
+    if text.startswith("0"):
+        return 0
+    value = int(text)
+    return value // 10 if value > 100 else value
+
+
+def current_event_cards(boxes, width, height):
+    """
+    当期活动主页上的剧情卡：每个「剧情x%物资y%」配上它上面最近的卡名，返回 [(卡名, 进度框, 剧情%, 物资%)]，按 x 从左到右。
+    同一页还有「挑战模式·上篇」这类卡，没有这种进度，不会配进来。
+    实录 2026-12-25「天命终轨」（2560x1440）：「天命终轨·上篇」「天命终轨·下篇」，都是「剧情0%物资0%」。
+    """
+    out = []
+    for p in boxes:
+        m = current_percent_re.search(p.name or "")
+        if not m:
+            continue
+        px, py = _center(p)
+        above = [
+            t
+            for t in boxes
+            if re.search(r"[\u4e00-\u9fff]{2,}", t.name or "")
+            and not re.search(r"\d+\s*%|未开启|挑战模式", t.name or "")
+            and abs(_center(t)[0] - px) < CURRENT_TITLE_DX * width
+            and CURRENT_TITLE_DY[0] * height < py - _center(t)[1] < CURRENT_TITLE_DY[1] * height
+        ]
+        title = min(above, key=lambda t: py - _center(t)[1]).name.strip() if above else f"第{len(out) + 1}张"
+        out.append((title, p, clamp_percent(m.group(1)), clamp_percent(m.group(2))))
+    return sorted(out, key=lambda c: c[1].x)
 
 
 def same_event(a, b):
@@ -202,12 +244,27 @@ class EventMapTask(ClearMapTask):
             "活动「剧情」页签左边有「心智回溯」（第 8 期起）时，把能看的剧情一条条播放（跳过）领抽卡资源\n"
             "开着「推完继续下一个活动」时，推完还会把列表上右上角带「!」（奖励没领完）的活动逐个进去领章节奖励和心智回溯"
         )
+        self.default_config["推哪些活动"] = EVENT_SCOPES[0]
+        self.config_type["推哪些活动"] = {"type": "drop_down", "options": list(EVENT_SCOPES)}
+        self.config_description["推哪些活动"] = (
+            "只推往期：按往期活动列表从左往右推\n"
+            "只推当期：从主页「限时开启」进正在开启的活动，把剧情、物资进度不到 100% 的每一张卡（上篇 / 下篇）推完\n"
+            "先当期后往期：当期推完再推往期"
+        )
         self.event_name = None
+        self.current_event = None  # 正在推的当期活动卡名；不为空时恢复现场走当期活动主页，不去往期列表
         self.skipped_events = []  # 这次推过 / 推不动的活动，不再回头选
 
     # ------------------------------------------------------------------ 主流程
     def _run_sweep(self):
         self.event_name = None
+        self.current_event = None
+        scope = self.config.get("推哪些活动") or EVENT_SCOPES[0]
+        if scope != EVENT_SCOPES[0]:
+            self.push_current_events()
+            if scope == EVENT_SCOPES[1]:
+                return
+            self.ensure_main()
         if not getattr(self, "crash_resume", False):
             # 游戏崩溃重跑时保留：已经推完/推不动的活动不用再进去核对一遍（95% 的活动每个要几分钟）
             self.skipped_events = []
@@ -237,6 +294,99 @@ class EventMapTask(ClearMapTask):
                 self.collect_event_rewards()
                 break
         self.log_info(f"往期活动推图完成, 本次推进 {total} 关", notify=True)
+
+    # ------------------------------------------------------------------ 当期活动
+    def open_current_event_home(self, index=0):
+        """
+        主页「限时开启」→ 第 index 个「开启中」，等到主页上出现「剧情x%物资y%」的卡，返回这些卡；进不去或没有这种卡返回 []。
+        """
+        self.ensure_main()
+        if not self.wait_click_ocr(
+            match=["限时开启"], box="top_right", after_sleep=2, raise_if_not_found=False, time_out=4
+        ):
+            return []
+        opened = self.wait_ocr(match=["开启中"], box="bottom_left", time_out=4, raise_if_not_found=False) or []
+        if index >= len(opened):
+            return []
+        self.click(sorted(opened, key=lambda b: (b.y, b.x))[index], after_sleep=2)
+        cards = self.wait_until(self.read_current_cards, time_out=20, raise_if_not_found=False) or []
+        if cards:
+            self.sleep(1)  # 卡片有入场动画，停稳再读一次
+            cards = self.read_current_cards() or cards
+        return cards
+
+    def read_current_cards(self):
+        self.next_frame()
+        return current_event_cards(self.ocr() or [], self.width, self.height)
+
+    def push_current_events(self):
+        """
+        推当期活动：每张剧情卡推「剧情」「物资」两个页签，推完回活动主页核对百分比，不到 100% 且上一轮推动过就再推一轮。
+        实录 2026-12-25：新一期活动没打过时，一键日常的「活动自律」点物资最后一关只有「需要完成前置关卡」，要先把关卡打通。
+        """
+        total, index = 0, 0
+        while cards := self.open_current_event_home(index):
+            self.debug_shot("current_event_home", [c[1] for c in cards])
+            self.log_info(
+                "当期活动: " + "，".join(f"{name} 剧情{s}% 物资{w}%" for name, _, s, w in cards), notify=True
+            )
+            for name in [c[0] for c in cards]:
+                total += self.push_current_card(index, name)
+            index += 1
+        if not index:
+            self.debug_shot("current_event_missing")
+            self.log_info("没找到正在开启、带剧情 / 物资进度的当期活动", notify=True)
+            return
+        self.log_info(f"当期活动推图完成, 本次推进 {total} 关", notify=True)
+
+    def push_current_card(self, index, name):
+        """推一张剧情卡，返回推进的关数。"""
+        total, count = 0, None
+        for round_no in range(CURRENT_ROUNDS + 1):
+            card = self.find_current_card(self.open_current_event_home(index), name)
+            if not card:
+                self.log_info(f"活动主页上没找到「{name}」", notify=True)
+                break
+            _, box, story, supply = card
+            if min(story, supply) >= 100:
+                self.log_info(f"当期活动「{name}」剧情、物资都是 100%（本次推进 {total} 关）", notify=True)
+                break
+            if count == 0 or round_no == CURRENT_ROUNDS:
+                self.log_info(
+                    f"当期活动「{name}」剧情 {story}% 物资 {supply}%，剩下的推不动（没解锁或挑战目标没拿满），先放下",
+                    notify=True,
+                )
+                break
+            self.current_event = (index, name)
+            try:
+                self.event_name = name
+                self.info_set("current_task", f"当期活动 {name}")
+                if not self.enter_current_card(box):
+                    self.log_info(f"「{name}」点了没进关卡地图（多半还没开放），先放下", notify=True)
+                    break
+                self.prepare_chapter()
+                count, locked = self.clear_chapter()
+            finally:
+                self.current_event = None
+            total += count
+            self.log_info(f"当期活动「{name}」这一轮推进 {count} 关，未解锁 {locked or '无'}", notify=True)
+        return total
+
+    @staticmethod
+    def find_current_card(cards, name):
+        return next((c for c in cards or [] if same_event(c[0], name)), None)
+
+    def enter_current_card(self, box):
+        """点剧情卡进关卡地图，跳过开场剧情；返回有没有看到关卡卡片。"""
+        self.click(box, after_sleep=3)
+        self.skip_dialogs(end_match=map_re, time_out=120, has_dialog=True, raise_if_not_found=False)
+        return bool(self.scan_maps())
+
+    def reenter_current_event(self):
+        """推当期活动时丢了地图：从主页重新进这张卡，返回有没有进去。"""
+        index, name = self.current_event
+        card = self.find_current_card(self.open_current_event_home(index), name)
+        return bool(card) and self.enter_current_card(card[1])
 
     def push_limited_event(self, mode):
         """
@@ -482,6 +632,10 @@ class EventMapTask(ClearMapTask):
 
     def reenter_from_chapter_select(self):
         """停在活动列表上：点回当前活动；没记住是哪个活动就进第一个没推完的。"""
+        if self.current_event:
+            cards = self.read_current_cards()  # 打完一关退回了活动主页：直接点回这张卡
+            card = self.find_current_card(cards, self.current_event[1])
+            return bool(card) and self.enter_current_card(card[1])
         if not self.on_event_list():
             return False
         hit = self.find_event(self.event_name) if self.event_name else self.find_event()
@@ -491,7 +645,11 @@ class EventMapTask(ClearMapTask):
         return True
 
     def open_campaign_from_main(self):
-        """停在主页 / 作战其他页签：回到往期活动列表再进当前活动。"""
+        """停在主页 / 作战其他页签：回到往期活动列表再进当前活动（推当期活动时回当期活动主页）。"""
+        if self.current_event:
+            if not self.ocr(box="top_right", match=campaign_re):
+                return False
+            return self.reenter_current_event()
         if not (self.ocr(box="top_right", match=campaign_re) or self.ocr(box="top", match=nav_tabs_re)):
             return False
         return self.open_event_list() and self.reenter_from_chapter_select()
