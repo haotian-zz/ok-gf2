@@ -354,8 +354,18 @@ CURRENT_HOME = [
 
 class CurrentEventCardsTest(unittest.TestCase):
     def test_reads_story_cards_only(self):
-        cards = ns["current_event_cards"](boxes(CURRENT_HOME), W, H)
+        home = [b for b in CURRENT_HOME if b[0] != "未开启"]
+        cards = ns["current_event_cards"](boxes(home), W, H)
         self.assertEqual([(c[0], c[2], c[3]) for c in cards], [("天命终轨·上篇", 0, 0), ("天命终轨·下篇", 0, 0)])
+
+    def test_card_marked_not_open_is_skipped(self):
+        """实录 2026-12-25：下篇卡写着「未开启」，点了没反应，停在活动主页等了 2 分钟。"""
+        cards = ns["current_event_cards"](boxes(CURRENT_HOME), W, H)
+        self.assertEqual([c[0] for c in cards], ["天命终轨·上篇"])
+
+    def test_closed_side_mode_does_not_hide_a_card(self):
+        home = [("剧情0%物资0%", 470, 1310), ("未开启", 1700, 1180), ("未开启", 470, 1000)]
+        self.assertEqual(len(ns["current_event_cards"](boxes(home), W, H)), 1)
 
     def test_percent_misread_as_nine(self):
         for text, want in (("09", 0), ("0", 0), ("100", 100), ("509", 50), ("36", 36)):
