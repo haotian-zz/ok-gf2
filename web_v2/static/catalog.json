@@ -47,6 +47,17 @@
       "desc": "主界面右侧「限时开启」。",
       "components": [
         {
+          "id": "event_push",
+          "label": "当期活动推图",
+          "task": "DailyTask",
+          "enable_key": "当期活动推图",
+          "keys": [],
+          "lineup_scopes": [
+            "推图"
+          ],
+          "doc": "把开启中的活动剧情、物资推到 100%，已经 100% 就直接过；放在活动自律前面。"
+        },
+        {
           "id": "event_auto",
           "label": "活动自律（物资关卡）",
           "task": "DailyTask",
@@ -359,6 +370,7 @@
         "mail",
         "intel",
         "star_wish",
+        "event_push",
         "event_auto",
         "explore",
         "free_time",
@@ -419,6 +431,7 @@
       "components": [
         "mail",
         "intel",
+        "event_push",
         "event_auto",
         "free_time",
         "public",
