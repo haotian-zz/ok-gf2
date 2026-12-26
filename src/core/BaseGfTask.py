@@ -883,7 +883,7 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
 
     def _wait_deploy_ready(self, time_out=30):
         """
-        「作战开始」出来了，但人还没上场（顶部「部署人形 0/0」）时先等着，返回要不要继续等的结果：True = 已就绪或读不到人数。
+        「作战开始」出来了，但人还没上场（顶部「部署人形 0/0」）时先等着。返回 False 表示等到超时还是 0/0。
 
         实录 2026-12-25：班组要务和竞技场进部署界面时显示 0/0，这时点「作战开始」没有反应，部署面板也打不开；
         人上场（3/5）以后脚本已经点完三次，停在部署界面 4 分钟被看门狗停掉。竞技场靠部署倒计时才开打。
@@ -1543,26 +1543,18 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 if self.ocr(match="作战开始", box=self.box.bottom) and not self.ocr(match=re.compile("还有可部署")):
                     count = self._deploy_count()
                     raise Exception(f"本关要求出击人数补不满（当前 {count}），请手动部署后再启动推图")
-            battle_started_marks = [
-                re.compile("行动完成"),
-                re.compile("行动结束"),
-                re.compile("还有可部署"),
-                re.compile("任务完成"),
-                re.compile("继续前进"),
-            ]
             start_result = self.skip_dialogs(
-                end_match=battle_started_marks,
+                end_match=[
+                    re.compile("行动完成"),
+                    re.compile("行动结束"),
+                    re.compile("还有可部署"),
+                    re.compile("任务完成"),
+                    re.compile("继续前进"),
+                ],
                 has_dialog=True,
                 time_out=45,
                 raise_if_not_found=False,
             )
-            if not start_result and (still := self.ocr(match="作战开始", box=self.box.bottom)):
-                # 上面几次都点在界面没加载完的时候：现在还停在部署界面，再点一次
-                self.log_info("等了 45 秒还停在部署界面，再点一次作战开始", notify=True)
-                self.click_box(still, after_sleep=1)
-                start_result = self.skip_dialogs(
-                    end_match=battle_started_marks, has_dialog=True, time_out=45, raise_if_not_found=False
-                )
             self.debug_shot("after_battle_start", start_result)
             if start_result and "继续前进" in start_result[0].name:
                 self.log_info("开局后检测到继续前进，点击后开启新一轮自动战斗", notify=True)
