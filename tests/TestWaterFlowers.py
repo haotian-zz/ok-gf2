@@ -40,6 +40,12 @@ ensure_panel = ns["_ensure_activity_panel"]
 do_food_flow = ns["do_food_flow"]
 
 
+def free_time_layer(task):
+    """直接跑 free_time_layer；关「陈设精选」的外壳单独测，这里直通 do_food_flow。"""
+    task._layer_food_flow.side_effect = task.do_food_flow
+    return ns["free_time_layer"](task)
+
+
 class ActivityPanelTest(unittest.TestCase):
     def make_task(self, open_after=None, initially_open=False, click_opens=False):
         task = Mock()
@@ -477,7 +483,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.is_free_layer.return_value = True
         task.do_food_flow.return_value = True
         task.water_flowers.return_value = "待核查"
-        self.assertEqual("待核查", ns["free_time_layer"](task))
+        self.assertEqual("待核查", free_time_layer(task))
         self.assertEqual(3, task.ensure_main.call_count)
 
     def test_water_runs_after_food_and_propagates_failure(self):
@@ -487,7 +493,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.is_free_layer.return_value = True
         task.do_food_flow.side_effect = lambda **kw: events.append("food") or True
         task.water_flowers.side_effect = lambda: events.append("water") or False
-        self.assertIs(False, ns["free_time_layer"](task))
+        self.assertIs(False, free_time_layer(task))
         self.assertEqual(["food", "food", "water"], events)
 
     def test_disabled_water_preserves_food_only_flow(self):
@@ -495,7 +501,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.config = {"活动层浇花": False}
         task.is_free_layer.return_value = True
         task.do_food_flow.return_value = True
-        self.assertIs(True, ns["free_time_layer"](task))
+        self.assertIs(True, free_time_layer(task))
         task.water_flowers.assert_not_called()
         self.assertEqual(2, task.do_food_flow.call_count)
 
@@ -506,7 +512,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.do_food_flow.side_effect = ["confirm", True]
         task.water_flowers.return_value = True
 
-        self.assertIs(False, ns["free_time_layer"](task))
+        self.assertIs(False, free_time_layer(task))
         task.log_warning.assert_called_once()
         self.assertIn("确认", task.log_warning.call_args.args[0])
         self.assertEqual(2, task.do_food_flow.call_count)
@@ -519,7 +525,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.do_food_flow.side_effect = [True, "confirm"]
         task.water_flowers.return_value = True
 
-        self.assertIs(False, ns["free_time_layer"](task))
+        self.assertIs(False, free_time_layer(task))
         task.log_warning.assert_called_once()
         self.assertIn("吃饭", task.log_warning.call_args.args[0])
         self.assertEqual(2, task.do_food_flow.call_count)
@@ -531,7 +537,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.is_free_layer.return_value = True
         task.do_food_flow.side_effect = ["entry", True]
 
-        self.assertIs(False, ns["free_time_layer"](task))
+        self.assertIs(False, free_time_layer(task))
         message = task.log_warning.call_args.args[0]
         self.assertIn("茶歇一刻", message)
         self.assertIn("1.087-1.0-0.6", message)
@@ -542,7 +548,7 @@ class WaterIntegrationTest(unittest.TestCase):
         task.is_free_layer.return_value = True
         task.do_food_flow.side_effect = ["button", True]
 
-        self.assertIs(False, ns["free_time_layer"](task))
+        self.assertIs(False, free_time_layer(task))
         message = task.log_warning.call_args.args[0]
         self.assertIn("喝水", message)
         self.assertNotIn("茶歇一刻", message)
