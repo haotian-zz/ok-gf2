@@ -24,6 +24,17 @@ def loading_method():
     return ns["_wait_free_layer_loading"]
 
 
+def layer_method():
+    """free_time_layer；关「陈设精选」的外壳单独测，这里直通 do_food_flow。"""
+    run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+
+    def call(task):
+        task._layer_food_flow.side_effect = task.do_food_flow
+        return run(task)
+
+    return call
+
+
 class ActivityNavigationTest(unittest.TestCase):
     def test_layer_check_has_one_explicit_timeout_and_checks_full_hud(self):
         """Verify layer check has one explicit timeout and checks full hud."""
@@ -41,7 +52,7 @@ class ActivityNavigationTest(unittest.TestCase):
 
     def test_failed_layer_entry_finishes_without_running_food_or_rewards(self):
         """Verify failed layer entry finishes without running food or rewards."""
-        run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+        run = layer_method()
         task = Mock()
         task._enter_free_time_layer.return_value = False
         task.is_free_layer.return_value = False
@@ -53,7 +64,7 @@ class ActivityNavigationTest(unittest.TestCase):
 
     def test_failed_entry_recovers_home_and_continues_later_layer_steps(self):
         """单步进入失败后恢复主页，后续喝水、吃饭或浇花仍独立尝试。"""
-        run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+        run = layer_method()
         cases = [
             ([False, True, True], ["enter", "home", "enter", "美味烹调", "home", "enter", "water", "home"]),
             ([True, False, True], ["enter", "茶歇一刻", "home", "enter", "home", "enter", "water", "home"]),
@@ -81,7 +92,7 @@ class ActivityNavigationTest(unittest.TestCase):
 
     def test_failed_home_recovery_stops_before_attempting_another_step(self):
         """恢复主页失败必须向上传播，不能在未知页面继续点击。"""
-        run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+        run = layer_method()
         task = Mock()
         task._enter_free_time_layer.return_value = False
         task.ensure_main.side_effect = RuntimeError("home recovery failed")
@@ -93,7 +104,7 @@ class ActivityNavigationTest(unittest.TestCase):
 
     def test_lost_layer_hud_skips_food_but_still_attempts_later_steps(self):
         """入口返回成功后 HUD 再次丢失时不操作食物，但仍可恢复后继续。"""
-        run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+        run = layer_method()
         task = Mock()
         task.config = {"活动层浇花": True}
         task._enter_free_time_layer.return_value = True
@@ -228,7 +239,7 @@ class ActivityNavigationTest(unittest.TestCase):
         from src.tasks.DailyTaskRunner import DailyTaskRunner
         from tests.TestDailyTaskRunner import StubTask
 
-        run = method("src/tasks/daily/daily_activity_mixin.py", "free_time_layer")
+        run = layer_method()
         task = Mock()
         task._enter_free_time_layer.return_value = False
         daily = StubTask({"活动层": True, "班组": True})

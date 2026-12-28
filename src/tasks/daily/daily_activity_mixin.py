@@ -245,6 +245,35 @@ class DailyActivityMixin:
                 return True
         return False
 
+    def _close_furniture_showcase(self, time_out=1.5):
+        """
+        关掉进活动层时弹出的家具广告「陈设精选」，返回是否真的关掉了一个；没弹窗返回 False。
+
+        实录 2026-12-27：HUD 图标认齐后才弹出来，走位按键全被它吃掉，喝水记「未找到茶歇一刻入口」。
+        窗口右下角是「前往购买」，所以只按 ESC，不在窗口里点任何位置。
+        """
+        title = re.compile(r"^陈\s*设\s*精\s*选$")
+        box = self.box_of_screen(0.3, 0.12, 0.7, 0.25)
+        if not self.wait_ocr(match=title, box=box, time_out=time_out, raise_if_not_found=False):
+            return False
+        self.log_info("活动层弹出「陈设精选」，按 ESC 关掉", notify=False)
+        self.back(after_sleep=1)
+        if self.wait_ocr(match=title, box=box, time_out=1, raise_if_not_found=False):
+            self.log_warning("「陈设精选」没关掉")
+            return False
+        return True
+
+    def _layer_food_flow(self, **kwargs):
+        """走位途中才弹出「陈设精选」时关掉它，回主页重进活动层（出生点不变）再走一次。"""
+        self._close_furniture_showcase()
+        result = self.do_food_flow(**kwargs)
+        if result != "entry" or not self._close_furniture_showcase():
+            return result
+        self.ensure_main(time_out=60)
+        if not self._enter_free_time_layer():
+            return result
+        return self.do_food_flow(**kwargs)
+
     def free_time_layer(self):
         """执行活动层日常，区分失败和跳过结果并返回主页。"""
         self.info_set("current_task", "free_time_layer")
@@ -257,7 +286,7 @@ class DailyActivityMixin:
                 continue
             if self.is_free_layer(time_out=1):
                 if i == 0:
-                    drink_result = self.do_food_flow(
+                    drink_result = self._layer_food_flow(
                         enter_func=self.go_drink,
                         entry_match=re.compile("茶歇一刻"),
                         main_btn="制作",
@@ -280,7 +309,7 @@ class DailyActivityMixin:
                         completed = False
 
                 else:
-                    eat_result = self.do_food_flow(
+                    eat_result = self._layer_food_flow(
                         enter_func=self.go_eat,
                         entry_match=re.compile("美味烹调"),
                         main_btn="下一步",
@@ -303,6 +332,7 @@ class DailyActivityMixin:
             self.ensure_main(time_out=60)
             return False
         if self.is_free_layer(time_out=1):
+            self._close_furniture_showcase()
             if self.config.get("活动层浇花", True):
                 water_result = self.water_flowers()
                 if water_result is False:

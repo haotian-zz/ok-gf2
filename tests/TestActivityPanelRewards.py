@@ -18,7 +18,12 @@ exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), ns
 ensure_panel = ns["_ensure_activity_panel"]
 claim_rewards = ns["_claim_activity_panel_rewards"]
 close_popup = ns["_close_reward_popup"]
-free_time_layer = ns["free_time_layer"]
+
+
+def free_time_layer(task):
+    """直接跑 free_time_layer；关「陈设精选」的外壳单独测，这里直通 do_food_flow。"""
+    task._layer_food_flow.side_effect = task.do_food_flow
+    return ns["free_time_layer"](task)
 
 
 class ActivityPanelRewardRegressionTest(unittest.TestCase):
