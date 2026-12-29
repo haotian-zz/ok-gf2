@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cv2
+import numpy as np
 
 from ok import Box
 from src.core import chapter_reward as cr
+from src.core.stage_card import challenge_page_cleared
 from src.core.base_mixin.chapter_reward_mixin import ChapterRewardMixin
 
 FIX = Path(__file__).resolve().parents[1] / "tests/fixtures"
@@ -21,6 +23,21 @@ W, H = 1280, 720
 
 def name_box(cx, cy, name):
     return Box(int(cx - 50), int(cy - 12), 100, 24, name=name)
+
+
+class ChallengeMarkTest(unittest.TestCase):
+    def test_requires_five_checks_instead_of_empty_rings(self):
+        for w, h in [(1280, 720), (2560, 1440)]:
+            frame = np.zeros((h, w, 3), dtype=np.uint8)
+            r = round(0.014 * h)
+            white = (255, 255, 255)
+            for k in range(-2, 3):
+                x, y = round(w * (0.5 + 0.179 * k)), round(h * 0.685)
+                cv2.circle(frame, (x, y), r, white, r//5)
+                self.assertFalse(challenge_page_cleared(frame, w, h))
+                cv2.line(frame, (x-r//2, y), (x, y+r//3), white, r//5)
+                cv2.line(frame, (x, y+r//3), (x+r, y-r//2), white, r//5)
+            self.assertTrue(challenge_page_cleared(frame, w, h))
 
 
 class EventBadgeTest(unittest.TestCase):
