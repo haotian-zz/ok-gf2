@@ -121,6 +121,25 @@ def current_event_cards(boxes, width, height):
     return sorted(out, key=lambda c: c[1].x)
 
 
+def milestone_claim(boxes, width, height):
+    """奠基纪行页限定：左侧模式页签、任务目标与右下按钮必须同时出现。"""
+    tabs, buttons, rows = set(), [], False
+    for b in boxes:
+        text = re.sub(r"\s", "", b.name or "")
+        x, y = _center(b)
+        if re.search("购买|付费|消耗|兑换|自选|解锁高级", text):
+            return False, None
+        if x < 0.2 * width and re.match(r"^(剧情|物资|挑战)模式", text):
+            tabs.add(text[:2])
+        if 0.2 * width < x < 0.7 * width and re.search(r"通关(剧情|物资|挑战)模式关卡|^[01]/1$", text):
+            rows = True
+        if text == "一键领取" and x > 0.8 * width and y > 0.85 * height:
+            buttons.append(b)
+    if len(tabs) < 2 or not rows or len(buttons) > 1:
+        return False, None
+    return True, buttons[0] if buttons else None
+
+
 def same_event(a, b):
     """活动名 OCR 常错一两个字（实录「狂想四重奏」读成「狂想四重秦」），按相似度比；上 / 中 / 下篇不同算两个。"""
     a, b = (a or "").strip(), (b or "").strip()
@@ -369,12 +388,56 @@ class EventMapTask(ClearMapTask):
                     total += self.push_current_card(index, name)
                 elif not self.check_current_rewards(index, name):
                     self.current_unfinished.append(name)
+            if not self.collect_current_milestones(index):
+                self.current_unfinished.append("奠基纪行")
             index += 1
         if not index:
             self.debug_shot("current_event_missing")
             self.log_info("没找到正在开启、带剧情 / 物资进度的当期活动", notify=True)
             return
         self.log_info(f"当期活动推图完成, 本次推进 {total} 关", notify=True)
+
+    def collect_current_milestones(self, index):
+        """天命终轨的章节收集数和「奠基纪行」是两套奖励。一次领取覆盖所有任务页签。"""
+        if not self.config.get("领取章节奖励", True):
+            return True
+        if not self.open_current_event_home(index):
+            self.log_info("当期活动任务奖励待核查：没有回到活动主页", notify=True)
+            return False
+        entry = self.wait_ocr(
+            box=self.box_of_screen(0, 0.12, 0.25, 0.26), match=re.compile(r"^奠\s*基\s*纪\s*行$"),
+            time_out=2, raise_if_not_found=False,
+        )
+        if not entry:
+            self.log_info("当期活动未识别到奠基纪行入口", notify=False)
+            return True  # 其他活动未必有这个入口
+        self.click(entry[0], after_sleep=2)
+        confirmed = False
+        for attempt in range(2):
+            self.next_frame()
+            valid, button = milestone_claim(self.ocr() or [], self.width, self.height)
+            if not valid:
+                break
+            if not button:
+                if confirmed:
+                    self.log_info("当期活动奠基纪行已领取，奖励弹窗已确认", notify=True)
+                    return True
+                self.sleep(1)
+                if attempt:
+                    self.log_info("当期活动奠基纪行未见一键领取", notify=False)
+                    return True
+                continue
+            if confirmed or attempt:
+                break
+            self.click(button, after_sleep=1)
+            if not self.wait_ocr(match=["获得道具"], time_out=5, raise_if_not_found=False):
+                break
+            confirmed = self.close_got_items()
+            if not confirmed:
+                break
+        self.debug_shot("current_milestones_unverified")
+        self.log_info("当期活动奠基纪行奖励待核查", notify=True)
+        return False
 
     def check_current_rewards(self, index, name):
         """百分比不含领奖。重新定位满进度卡片，只核对剧情和物资的收集数，不进入战斗。"""

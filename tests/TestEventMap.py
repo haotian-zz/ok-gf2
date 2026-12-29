@@ -353,6 +353,31 @@ CURRENT_HOME = [
 ]
 
 
+class MilestoneTest(unittest.TestCase):
+    def setUp(self):
+        self.page = boxes([("剧情模式·上篇", 120, 180), ("物资模式·上篇", 120, 320), ("1/1", 1570, 200)])
+        self.claim = boxes([("一键领取", 2220, 1310)])
+
+    def test_requires_mode_list_rows_and_bottom_right(self):
+        check = ns["milestone_claim"]
+        self.assertEqual(check(self.page + self.claim, W, H), (True, self.claim[0]))
+        self.assertEqual(check(self.page, W, H), (True, None))
+        for page in (self.page[:2], self.page[1:], self.page + boxes([("消耗", 300, 80)]), self.page + self.claim):
+            self.assertEqual(check(page + self.claim, W, H), (False, None))
+        self.assertIsNone(check(self.page + boxes([("一键领取", 400, 60)]), W, H)[1])
+
+    def test_single_click_requires_popup_and_clear_page(self):
+        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "collect_current_milestones")
+        methods = dict(ns)
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), "exec"), methods)
+        for popup, remains, ok in [(True, False, True), (True, True, False), (False, False, False)]:
+            task = Mock(config={}, width=W, height=H)
+            task.wait_ocr.side_effect = [[object()], [object()] if popup else []]
+            task.ocr.side_effect = [self.page + self.claim, self.page + (self.claim if remains else [])]
+            self.assertEqual(methods["collect_current_milestones"](task, 0), ok)
+            self.assertEqual(task.click.call_count, 2)
+
+
 class CurrentEventCardsTest(unittest.TestCase):
     def test_reads_story_cards_only(self):
         home = [b for b in CURRENT_HOME if b[0] != "未开启"]
