@@ -3,6 +3,7 @@
 import re
 import time
 
+import cv2
 import win32api
 import win32gui
 
@@ -36,7 +37,106 @@ LAYER_LOADING_GRACE = 40
 activity_stage_locked_re = re.compile("需要完成前置关卡")
 
 
+def calendar_card(frame, width, height):
+    """荣光议程：今日列顶端亮金色，未来列是灰色，仅「明日可领」的底栏也会是金色。"""
+    if frame is None or frame.shape[:2] != (height, width):
+        return None
+    band = frame[round(0.455 * height):round(0.50 * height)]
+    mask = cv2.inRange(cv2.cvtColor(band, cv2.COLOR_BGR2HSV), (6, 80, 155), (34, 255, 255))
+    choices = []
+    for day in range(7):
+        x = 0.385 + day * 0.0745
+        if (mask[:, round((x - 0.029)*width):round((x + 0.029)*width)] > 0).mean() > 0.14:
+            choices.append(x)
+    return choices[0] if len(choices) == 1 else None
+
+
+def frontline_claim(boxes, width, height):
+    """仅在前线召集令详情页上点任务行右侧的领取。用任务名和积分变化验证进度。"""
+    texts = [(re.sub(r"\s+", "", b.name or ""), b) for b in boxes]
+    if not any(t == "前线召集令" and b.x < 0.25*width and b.y < 0.15*height for t, b in texts):
+        return None
+    if any(re.search("购买|消耗钻石|自选|付费|兑换|确认消耗", t) for t, _ in texts):
+        return None
+    rows = [b for t, b in texts if t == "领取" and 0.55*width < b.x < 0.66*width and 0.16*height < b.y < 0.77*height]
+    signature = tuple(t for t, b in texts if b.x < 0.35*width and 0.15*height < b.y < 0.92*height)
+    if not signature:
+        return None
+    return signature, min(rows, key=lambda b: b.y) if rows else None
+
+
 class DailyActivityMixin:
+    def limited_rewards(self):
+        """周年活动与原补给分开检查，白名单外的入口、自选、兑换和助力留给玩家。"""
+        try:
+            self.wait_click_ocr(match=["活动"], box=self.box._activities, after_sleep=1, time_out=3,
+                                raise_if_not_found=False)
+            if not self._ensure_supply_menu():
+                return "待核查"
+            uncertain = []
+            for name in ("回响计划", "荣光议程", "庆典特别馈赠", "欢聚乐章", "前线召集令"):
+                if not self._open_supply_activity(name, pages=3):
+                    self.log_info(f"限时奖励：未见{name}入口", notify=False)
+                    continue
+                title = re.compile(r"^\s*" + r"\s*".join(name) + r"\s*$")
+                if not self.wait_ocr(match=title, box=self.box_of_screen(0.24, 0, 1, 1), time_out=3,
+                                     raise_if_not_found=False):
+                    uncertain.append(name)
+                    continue
+                if name == "前线召集令":
+                    if not self._frontline_rewards():
+                        uncertain.append(name)
+                    break  # 已离开活动列表
+                if name == "荣光议程":
+                    if not self._limited_calendar():
+                        uncertain.append(name)
+                elif self._claim_supply_activity(name) == "待核查":
+                    uncertain.append(name)
+            if uncertain:
+                self.info_set("限时签到与任务奖励", "待核查：" + "、".join(uncertain))
+                return "待核查"
+            return True
+        finally:
+            self.ensure_main()
+
+    def _limited_calendar(self):
+        self.next_frame()
+        boxes = self.ocr(log=True) or []
+        text = [re.sub(r"\s+", "", b.name or "") for b in boxes if b.x > self.width * 0.25]
+        if "荣光议程" not in text or any(re.search("购买|补签|自选|付费", t) for t in text):
+            return False
+        if any("明日可领" in t or "已全部领取" in t for t in text):
+            self.info_set("荣光议程", "已领或等待明日")
+            return True
+        if len(set(text) & {f"0{i}" for i in range(1, 8)}) < 4:
+            return False
+        x = calendar_card(self.frame, self.width, self.height)
+        if x is None:
+            return False
+        self.click_relative(x, 0.60, after_sleep=1)
+        if not self.wait_ocr(match=["获得道具"], time_out=5, raise_if_not_found=False):
+            return False
+        self.wait_pop_up(time_out=6, count=1)
+        self.info_set("荣光议程", "签到奖励弹窗已确认")
+        return True
+
+    def _frontline_rewards(self):
+        if not self.wait_click_ocr(match=[re.compile("^前往$")], box=self.box_of_screen(0.69, 0.69, 0.89, 0.8),
+                                   time_out=3, after_sleep=2, raise_if_not_found=False):
+            return False
+        last = None
+        for count in range(25):
+            self.next_frame()
+            row = frontline_claim(self.ocr(log=True) or [], self.width, self.height)
+            if not row or row[0] == last:
+                return False
+            last, button = row
+            if not button:
+                self.info_set("前线召集令", f"已处理 {count} 项，当前未见领取按钮")
+                return True
+            self.click(button, after_sleep=1.6)
+        return False
+
     def activities(self):
         """检查补给活动入口并返回领取结果。"""
         self.info_set("current_task", "activity_stamina")
@@ -96,17 +196,17 @@ class DailyActivityMixin:
         self.screenshot("supply_menu_not_open")
         return False
 
-    def _open_supply_activity(self, reward_activity):
+    def _open_supply_activity(self, reward_activity, pages=8):
         menu_box = self.box_of_screen(0.035, 0.10, 0.23, 0.84)
         match = re.compile(r"^\s*" + r"\s*".join(map(re.escape, reward_activity)) + r"\s*$")
         # 活动列表会记住滚动位置；从顶部开始，覆盖藏在列表下方的补给入口。
         self._scroll_supply_menu(30)
-        for page in range(8):
+        for page in range(pages):
             if self.wait_click_ocr(
                 match=match, box=menu_box, time_out=1, raise_if_not_found=False, after_sleep=0.6, log=True
             ):
                 return True
-            if page < 7:
+            if page + 1 < pages:
                 self._scroll_supply_menu(-3)
         return False
 
@@ -167,6 +267,7 @@ class DailyActivityMixin:
         page_box = self.box_of_screen(0.24, 0, 1, 1)
         claim_match = re.compile(r"^\s*(?:一\s*键\s*)?领\s*取(?:\s*奖\s*励)?\s*$")
         empty_match = re.compile(
+            (r"未达成|" if reward_activity == "回响计划" else "") +
             r"已\s*领\s*取|暂无可领取|未到领取时间|未到开放时间|"
             r"(?:\d+\s*天\s*)?\d+\s*:\s*\d{2}\s*:\s*\d{2}\s*后\s*可\s*领取"
         )

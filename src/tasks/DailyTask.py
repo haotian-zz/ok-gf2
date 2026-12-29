@@ -210,6 +210,8 @@ class DailyTask(
             ("大月卡", self.xunlu),
             ("探索领取", self.explore_claim),
             ("闪耀星愿", self.star_wish),
+            # 战斗和体力消耗也算召集令进度。单独记完成状态，避免当天补跑重做其他任务。
+            ("限时签到与任务奖励", self.limited_rewards, lambda: self.config.get("情报和战前补给", False)),
         ]
 
     def run(self):
