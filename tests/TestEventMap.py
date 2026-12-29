@@ -380,9 +380,13 @@ class CurrentEventCardsTest(unittest.TestCase):
 class CurrentEventSweepTest(unittest.TestCase):
     def setUp(self):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EventMapTask")
-        names = ("_run_sweep", "push_current_events", "push_current_card", "reenter_from_chapter_select")
+        names = (
+            "_run_sweep", "push_current_events", "push_current_card", "reenter_from_chapter_select",
+            "check_current_rewards", "verify_current_reward_tab",
+        )
         body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
         self.methods = dict(ns)
+        self.methods.update(REWARD_LABEL_BOX=(0, 0.86, 0.2, 1), claim_label_re=re.compile("可领取"))
         exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), self.methods)
 
     def make_task(self, homes, counts):
@@ -412,7 +416,36 @@ class CurrentEventSweepTest(unittest.TestCase):
         )
         self.methods["push_current_events"](task)
         self.assertEqual(task.clear_chapter.call_count, 2)
+        self.assertEqual([c.args[1] for c in task.check_current_rewards.call_args_list], ["上篇", "下篇"])
         self.assertIsNone(task.current_event)
+
+    def test_full_card_checks_both_rewards_without_battling(self):
+        task = self.make_task([[("上篇", 100, 100)], [("上篇", 100, 100)], []], [])
+        task.config = {}
+        task.check_current_rewards.side_effect = lambda i, n: self.methods["check_current_rewards"](task, i, n)
+        task.verify_current_reward_tab.side_effect = [True, False]
+        self.methods["push_current_events"](task)
+        self.assertEqual([c.args[0] for c in task.switch_event_tab.call_args_list], ["剧情", "物资"])
+        self.assertEqual(task.current_unfinished, ["上篇"])
+        self.assertIsNone(task.current_event)
+        task.clear_chapter.assert_not_called()
+
+    def test_respects_disabled_rewards_and_stale_card(self):
+        task = self.make_task([[("下篇", 100, 100)]], [])
+        task.config = {"领取章节奖励": False}
+        self.assertTrue(self.methods["check_current_rewards"](task, 0, "上篇"))
+        task.open_current_event_home.assert_not_called()
+        task.config = {}
+        self.assertFalse(self.methods["check_current_rewards"](task, 0, "上篇"))
+        task.enter_current_card.assert_not_called()
+
+    def test_reward_requires_confirmation_after_claim(self):
+        for text, ok in [("章节奖励已全部领取", True), ("15/15 可领取", False), ("", False), ("未全部领取", False)]:
+            with self.subTest(text=text):
+                task = Mock()
+                task.ocr.return_value = boxes([(text, 50, 1370)]) if text else []
+                self.assertEqual(self.methods["verify_current_reward_tab"](task), ok)
+                task.claim_chapter_reward.assert_called_once()
 
     def test_stops_when_a_round_pushes_nothing(self):
         task = self.make_task([[("上篇", 75, 0)], [("上篇", 75, 0)]], [0])
@@ -434,7 +467,7 @@ class CurrentEventSweepTest(unittest.TestCase):
         task.enter_next_event.assert_not_called()
 
     def test_unfinished_cards_are_reported(self):
-        """推到 100% 的不算没推完；一关都没推动的算。已经 100% 的卡不再点进去。"""
+        """满进度只查奖励，不再打关卡。一关都没推动的算未完成。"""
         task = self.make_task(
             [
                 [("上篇", 100, 100), ("中篇", 0, 0), ("下篇", 75, 0)],

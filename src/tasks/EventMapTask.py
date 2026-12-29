@@ -11,7 +11,7 @@ from difflib import SequenceMatcher
 from typing import ClassVar
 
 from src.core.BaseGfTask import map_re, nav_tabs_re
-from src.core.chapter_reward import card_has_badge, event_badges
+from src.core.chapter_reward import REWARD_LABEL_BOX, card_has_badge, claim_label_re, event_badges
 from src.tasks.ClearMapTask import (
     BACK_TO_MAP,
     DIFFICULTY_FILL,
@@ -261,12 +261,12 @@ class EventMapTask(ClearMapTask):
         self.skipped_events = []  # 这次推过 / 推不动的活动，不再回头选
         self.host_task = None  # 一键日常带着跑时是 DailyTask，见 push_current_for_daily
         self.current_cards = []  # 这次见到的当期活动剧情卡名
-        self.current_unfinished = []  # 其中推完还不到 100% 的
+        self.current_unfinished = []  # 进度不足，或还有待核实的章节奖励
 
     # ------------------------------------------------------------------ 一键日常
     def push_current_for_daily(self, host):
         """
-        一键日常里推当期活动：只推当期，不管「推哪些活动」怎么选。返回 (见到的剧情卡, 没推到 100% 的剧情卡)。
+        一键日常里推当期活动：只推当期，不管「推哪些活动」怎么选。返回 (见到的剧情卡, 进度或奖励待核查的卡)。
         执行器里在跑的是一键日常，它的看门狗只看它自己的进展，所以这里的进展都转给它；本任务自己的看门狗不起
         （停的是本任务，拦不住一键日常）。
         """
@@ -367,12 +367,53 @@ class EventMapTask(ClearMapTask):
                 self.current_cards.append(name)
                 if min(story, supply) < 100:
                     total += self.push_current_card(index, name)
+                elif not self.check_current_rewards(index, name):
+                    self.current_unfinished.append(name)
             index += 1
         if not index:
             self.debug_shot("current_event_missing")
             self.log_info("没找到正在开启、带剧情 / 物资进度的当期活动", notify=True)
             return
         self.log_info(f"当期活动推图完成, 本次推进 {total} 关", notify=True)
+
+    def check_current_rewards(self, index, name):
+        """百分比不含领奖。重新定位满进度卡片，只核对剧情和物资的收集数，不进入战斗。"""
+        if not self.config.get("领取章节奖励", True):
+            return True
+        card = self.find_current_card(self.open_current_event_home(index), name)
+        if not card or min(card[2:]) < 100:
+            self.log_info(f"当期活动「{name}」领奖待核查：未重新确认满进度卡片", notify=True)
+            return False
+        self.current_event = (index, name)
+        self.event_name = name
+        try:
+            if not self.enter_current_card(card[1]):
+                self.log_info(f"当期活动「{name}」领奖待核查：未进入地图", notify=True)
+                return False
+            self.prepare_chapter()
+            verified = True
+            for tab in EVENT_TABS:
+                if not self.switch_event_tab(tab) or not self.verify_current_reward_tab():
+                    self.log_info(f"当期活动「{name}」{tab}章节奖励待核查", notify=True)
+                    verified = False
+                else:
+                    self.log_info(f"当期活动「{name}」{tab}章节奖励已领完", notify=True)
+            return verified
+        finally:
+            self.current_event = None
+
+    def verify_current_reward_tab(self):
+        """只认左下明确的领完文案；OCR 空白、点完仍有「可领取」都不算领完。"""
+        self.claim_chapter_reward()
+        for _ in range(3):
+            self.next_frame()
+            labels = self.ocr(box=self.box_of_screen(*REWARD_LABEL_BOX)) or []
+            text = re.sub(r"\s", "", "".join(b.name or "" for b in labels))
+            if not claim_label_re.search(text) and re.search(r"(?:章节奖励)?已全部领取|全部已领取", text):
+                return True
+            self.sleep(0.5)
+        self.debug_shot("current_reward_unverified", labels)
+        return False
 
     def push_current_card(self, index, name):
         """推一张剧情卡，返回推进的关数；没到 100% 的记进 current_unfinished。"""
@@ -386,7 +427,8 @@ class EventMapTask(ClearMapTask):
             _, box, story, supply = card
             if min(story, supply) >= 100:
                 self.log_info(f"当期活动「{name}」剧情、物资都是 100%（本次推进 {total} 关）", notify=True)
-                self.current_unfinished.remove(name)
+                if self.check_current_rewards(index, name):
+                    self.current_unfinished.remove(name)
                 break
             if count == 0 or round_no == CURRENT_ROUNDS:
                 self.log_info(
