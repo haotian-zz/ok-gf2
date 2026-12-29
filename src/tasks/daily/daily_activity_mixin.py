@@ -75,7 +75,7 @@ class DailyActivityMixin:
             if not self._ensure_supply_menu():
                 return "待核查"
             uncertain = []
-            for name in ("回响计划", "荣光议程", "庆典特别馈赠", "欢聚乐章", "前线召集令"):
+            for name in ("回响计划", "荣光议程", "庆典特别馈赠", "欢聚乐章", "巧思茶歇", "前线召集令"):
                 if not self._open_supply_activity(name, pages=3):
                     self.log_info(f"限时奖励：未见{name}入口", notify=False)
                     continue
@@ -83,6 +83,16 @@ class DailyActivityMixin:
                 if not self.wait_ocr(match=title, box=self.box_of_screen(0.24, 0, 1, 1), time_out=3,
                                      raise_if_not_found=False):
                     uncertain.append(name)
+                    continue
+                if name == "巧思茶歇":
+                    if not self._cake_rewards():
+                        uncertain.append(name)
+                    self.ensure_main()
+                    self.wait_click_ocr(match=["活动"], box=self.box._activities, after_sleep=1,
+                                        time_out=3, raise_if_not_found=False)
+                    if not self._ensure_supply_menu():
+                        uncertain.append("返回活动列表")
+                        break
                     continue
                 if name == "前线召集令":
                     if not self._frontline_rewards():
@@ -120,6 +130,38 @@ class DailyActivityMixin:
         self.wait_pop_up(time_out=6, count=1)
         self.info_set("荣光议程", "签到奖励弹窗已确认")
         return True
+
+    def _cake_rewards(self):
+        """只领蛋糕，既不点人物助力也不点未完成任务旁的「前往」。"""
+        for label, bounds in (("前往", (0.69, 0.69, 0.89, 0.8)), ("获取汇总", (0.53, 0.78, 0.68, 0.9))):
+            if not self.wait_click_ocr(match=re.compile("^" + label + "$"), box=self.box_of_screen(*bounds),
+                                       time_out=6, after_sleep=2, raise_if_not_found=False):
+                return False
+        for attempt in range(2):
+            self.next_frame()
+            boxes = self.ocr(log=True) or []
+            texts = [(re.sub(r"\s+", "", b.name or ""), b) for b in boxes]
+            if not any(t == "获取蛋糕" and b.y < self.height * 0.18 for t, b in texts):
+                return False
+            if not any(t in ("茶歇时光", "资深猎人") for t, _ in texts):
+                return False
+            if any(re.search("购买|付费|兑换|自选|助力", t) for t, _ in texts):
+                return False
+            button = next((b for t, b in texts if t == "一键领取" and b.x > self.width * 0.8
+                           and b.y > self.height * 0.87), None)
+            if not button:
+                if any(t == "领取" for t, _ in texts):
+                    return False
+                self.info_set("巧思茶歇", "蛋糕已领，奖励弹窗已确认" if attempt else "当前未见可领取的蛋糕")
+                return True
+            if attempt:
+                return False
+            self.click(button, after_sleep=1)
+            if not self.wait_ocr(match=["获得道具"], time_out=5, raise_if_not_found=False):
+                return False
+            self.wait_pop_up(time_out=6, count=1)
+            self.sleep(1)
+        return False
 
     def _frontline_rewards(self):
         if not self.wait_click_ocr(match=[re.compile("^前往$")], box=self.box_of_screen(0.69, 0.69, 0.89, 0.8),

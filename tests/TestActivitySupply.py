@@ -218,6 +218,28 @@ class SupplyScreen:
 
 
 class ActivitySupplyTest(unittest.TestCase):
+    def test_cake_rewards_verify_popup_and_do_not_follow_locked_tasks(self):
+        from src.tasks.daily.daily_activity_mixin import DailyActivityMixin
+
+        page = [SimpleNamespace(name="获取蛋糕", x=440, y=65), SimpleNamespace(name="资深猎人", x=340, y=140),
+                SimpleNamespace(name="前往", x=900, y=175)]
+        button = SimpleNamespace(name="一键领取", x=860, y=518)
+        task = Mock(width=1000, height=562)
+        task.ocr.side_effect = [page + [button], page]
+        self.assertTrue(DailyActivityMixin._cake_rewards(task))
+        task.click.assert_called_once_with(button, after_sleep=1)
+        task.wait_pop_up.assert_called_once()
+        for boxes, success in ((page, True), (page[1:] + [button], False),
+                               (page + [button, SimpleNamespace(name="购买", x=700, y=70)], False)):
+            task = Mock(width=1000, height=562)
+            task.ocr.return_value = boxes
+            self.assertEqual(DailyActivityMixin._cake_rewards(task), success)
+            task.click.assert_not_called()
+        task.ocr.return_value = page + [button]
+        task.wait_ocr.return_value = False
+        self.assertFalse(DailyActivityMixin._cake_rewards(task))
+        task.click.assert_called_once()
+
     def test_calendar_uses_one_gold_header_not_the_tomorrow_banner(self):
         import numpy as np
         from src.tasks.daily.daily_activity_mixin import calendar_card
