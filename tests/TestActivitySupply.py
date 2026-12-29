@@ -237,6 +237,9 @@ class ActivitySupplyTest(unittest.TestCase):
             return SimpleNamespace(name=text, x=x, y=y)
         page = [box("前线召集令", 32, 66), box("2/2", 55, 120), box("领取", 590, 108)]
         self.assertIsNone(frontline_claim(page[1:], 1000, 562))
+        decorated = [box("■前线召集令", 32, 66), *page[1:]]
+        self.assertEqual(frontline_claim(decorated, 1000, 562), frontline_claim(page, 1000, 562))
+        self.assertIsNone(frontline_claim([box("前线召集令礼包", 32, 66), *page[1:]], 1000, 562))
         self.assertIsNone(frontline_claim(page + [box("付费", 450, 300)], 1000, 562))
         self.assertIsNone(frontline_claim(page[:2] + [box("领取", 700, 510)], 1000, 562)[1])
         task = Mock(width=1000, height=562)

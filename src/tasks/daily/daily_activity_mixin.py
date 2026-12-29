@@ -54,7 +54,8 @@ def calendar_card(frame, width, height):
 def frontline_claim(boxes, width, height):
     """仅在前线召集令详情页上点任务行右侧的领取。用任务名和积分变化验证进度。"""
     texts = [(re.sub(r"\s+", "", b.name or ""), b) for b in boxes]
-    if not any(t == "前线召集令" and b.x < 0.25*width and b.y < 0.15*height for t, b in texts):
+    # 领取后标题左侧的方块有时与文字合并，仍要严格核对完整标题和位置。
+    if not any(t in ("前线召集令", "■前线召集令") and b.x < 0.25*width and b.y < 0.15*height for t, b in texts):
         return None
     if any(re.search("购买|消耗钻石|自选|付费|兑换|确认消耗", t) for t, _ in texts):
         return None
