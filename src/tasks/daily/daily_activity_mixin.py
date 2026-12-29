@@ -1015,7 +1015,7 @@ class DailyActivityMixin:
         if not cards:
             return "已跳过"
         if unfinished:
-            self.info_set("当期活动推图", f"待核查：{'、'.join(unfinished)} 还没到 100%")
+            self.info_set("当期活动推图", f"待核查：{'、'.join(unfinished)} 进度或章节奖励未确认")
             return "待核查"
         return True
 
