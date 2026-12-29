@@ -360,6 +360,9 @@ class MilestoneTest(unittest.TestCase):
                         ("英雄难度", 900, 870), ("挑战模式·中篇", 980, 650)])
         self.assertEqual(list(ns["open_challenges"](screen, W, H)), ["挑战模式·上篇"])
         self.assertEqual(ns["open_challenges"](screen + boxes([("未开启", 180, 838)]), W, H), {})
+        split = boxes([("12.22", 140, 830), ("-01.26", 250, 830)]) + screen[1:]
+        self.assertEqual(list(ns["open_challenges"](split, W, H)), ["挑战模式·上篇"])
+        self.assertFalse(ns["open_challenges"](split[1:], W, H))
 
     def setUp(self):
         self.page = boxes([("剧情模式·上篇", 120, 180), ("物资模式·上篇", 120, 320), ("1/1", 1570, 200)])
@@ -369,6 +372,7 @@ class MilestoneTest(unittest.TestCase):
         check = ns["milestone_claim"]
         self.assertEqual(check(self.page + self.claim, W, H), (True, self.claim[0]))
         self.assertEqual(check(self.page, W, H), (True, None))
+        self.assertEqual(check(self.page + boxes([("领取", 2240, 190)]), W, H), (False, None))
         for page in (self.page[:2], self.page[1:], self.page + boxes([("消耗", 300, 80)]), self.page + self.claim):
             self.assertEqual(check(page + self.claim, W, H), (False, None))
         self.assertIsNone(check(self.page + boxes([("一键领取", 400, 60)]), W, H)[1])
@@ -380,7 +384,7 @@ class MilestoneTest(unittest.TestCase):
         for popup, remains, ok in [(True, False, True), (True, True, False), (False, False, False)]:
             task = Mock(config={}, width=W, height=H)
             task.wait_ocr.side_effect = [[object()], [object()] if popup else []]
-            task.ocr.side_effect = [self.page + self.claim, self.page + (self.claim if remains else [])]
+            task.ocr.side_effect = [self.page + self.claim, self.page + (self.claim if remains else []), []]
             self.assertEqual(methods["collect_current_milestones"](task, 0), ok)
             self.assertEqual(task.click.call_count, 2)
 

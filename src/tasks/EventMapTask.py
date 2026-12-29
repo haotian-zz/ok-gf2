@@ -136,7 +136,12 @@ def open_challenges(boxes, width, height):
         ]
         if any("未开启" in s for s in nearby):
             continue
-        if any(re.fullmatch(r"\d{1,2}\.\d{1,2}[-~至]\d{1,2}\.\d{1,2}", s) for s in nearby):
+        # 实录 12-29 全屏识别把 12.22 和 -01.26 读成了两个框，半屏能读成一条。
+        date = r"\d{1,2}\.\d{1,2}"
+        if any(re.fullmatch(date + r"[-~至]" + date, s) for s in nearby) or (
+            any(re.fullmatch(date, s) for s in nearby)
+            and any(re.fullmatch(r"[-~至]" + date, s) for s in nearby)
+        ):
             found[name] = box
     return found
 
@@ -153,10 +158,14 @@ def milestone_claim(boxes, width, height):
             tabs.add(text[:2])
         if 0.2 * width < x < 0.7 * width and re.search(r"通关(剧情|物资|挑战)模式关卡|^[01]/1$", text):
             rows = True
-        if text == "一键领取" and x > 0.8 * width and y > 0.85 * height:
+        if re.fullmatch(r"[一—-]键领取", text) and x > 0.8 * width and y > 0.85 * height:
             buttons.append(b)
     if len(tabs) < 2 or not rows or len(buttons) > 1:
         return False, None
+    if not buttons and any(
+        (b.name or "").strip() == "领取" and _center(b)[0] > 0.8 * width for b in boxes
+    ):
+        return False, None  # 单行还有可领取提示，不能记成没有奖励
     return True, buttons[0] if buttons else None
 
 
@@ -422,7 +431,8 @@ class EventMapTask(ClearMapTask):
 
     def read_open_challenges(self):
         self.next_frame()
-        return open_challenges(self.ocr() or [], self.width, self.height)
+        lower = self.ocr(box=self.box_of_screen(0, 0.5, 1, 1), log=True) or []
+        return open_challenges(lower, self.width, self.height)
 
     def push_current_challenge(self, index, name):
         """每个已开放入口最多一次。再次确认模式，沿用关卡推图与失败上限，不点英雄难度。"""
@@ -477,7 +487,13 @@ class EventMapTask(ClearMapTask):
         confirmed = False
         for attempt in range(2):
             self.next_frame()
-            valid, button = milestone_claim(self.ocr() or [], self.width, self.height)
+            boxes = self.ocr(log=True) or []
+            valid, button = milestone_claim(boxes, self.width, self.height)
+            if not button:
+                corner = self.box_of_screen(0.79, 0.87, 0.99, 0.99)
+                extra = self.ocr(box=corner, log=True, match=re.compile(r"^[一—-]\s*键\s*领\s*取$")) or []
+                if extra:
+                    valid, button = milestone_claim([*boxes, *extra], self.width, self.height)
             if not valid:
                 break
             if not button:
