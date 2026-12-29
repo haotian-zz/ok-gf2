@@ -373,6 +373,9 @@ class MilestoneTest(unittest.TestCase):
         self.assertEqual(check(self.page + self.claim, W, H), (True, self.claim[0]))
         self.assertEqual(check(self.page, W, H), (True, None))
         self.assertEqual(check(self.page + boxes([("领取", 2240, 190)]), W, H), (False, None))
+        cropped = boxes([("领取", 2240, 190), ("键领取", 2220, 1310)])
+        self.assertEqual(check(self.page + cropped, W, H), (True, cropped[-1]))
+        self.assertEqual(check(cropped, W, H), (False, None))
         for page in (self.page[:2], self.page[1:], self.page + boxes([("消耗", 300, 80)]), self.page + self.claim):
             self.assertEqual(check(page + self.claim, W, H), (False, None))
         self.assertIsNone(check(self.page + boxes([("一键领取", 400, 60)]), W, H)[1])
