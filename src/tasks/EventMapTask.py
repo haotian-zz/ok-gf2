@@ -158,7 +158,8 @@ def milestone_claim(boxes, width, height):
             tabs.add(text[:2])
         if 0.2 * width < x < 0.7 * width and re.search(r"通关(剧情|物资|挑战)模式关卡|^[01]/1$", text):
             rows = True
-        if re.fullmatch(r"[一—-]键领取", text) and x > 0.8 * width and y > 0.85 * height:
+        # 12-29 实录：整屏和右下角都稳定读成了「键领取」，行内按钮则是「领取」。
+        if re.fullmatch(r"[一—-]?键领取", text) and x > 0.8 * width and y > 0.85 * height:
             buttons.append(b)
     if len(tabs) < 2 or not rows or len(buttons) > 1:
         return False, None
@@ -491,7 +492,7 @@ class EventMapTask(ClearMapTask):
             valid, button = milestone_claim(boxes, self.width, self.height)
             if not button:
                 corner = self.box_of_screen(0.79, 0.87, 0.99, 0.99)
-                extra = self.ocr(box=corner, log=True, match=re.compile(r"^[一—-]\s*键\s*领\s*取$")) or []
+                extra = self.ocr(box=corner, log=True, match=re.compile(r"^[一—-]?\s*键\s*领\s*取$")) or []
                 if extra:
                     valid, button = milestone_claim([*boxes, *extra], self.width, self.height)
             if not valid:
