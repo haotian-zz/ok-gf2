@@ -45,6 +45,29 @@ def has_clear_badge(frame, box, width, height):
     return False
 
 
+def challenge_page_cleared(frame, width, height):
+    """挑战模式五张卡的白色圆圈。未通关是空圈，通关后中心多一个勾。调用方先确认模式。"""
+    if frame is None or frame.shape[:2] != (height, width):
+        return False
+    y0, y1 = int(0.65 * height), int(0.72 * height)
+    band = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((band > 175).astype(np.uint8))
+    centers = []
+    for i in range(1, count):
+        x, y, w, h, _ = stats[i]
+        if not (0.023 * height < h < 0.039 * height and 0.85 * h < w < 1.4 * h):
+            continue
+        # 在圆圈内部取样，避免把未通关的边线当作勾。勾与圈有时不连通。
+        roi = band[y:y+h, x:x+w]
+        middle = roi[h//3:2*h//3, w//3:2*w//3]
+        if middle.size and 0.08 < (middle > 175).mean() < 0.70:
+            centers.append((x + w/2) / width)
+    # 只承认五个同排标记都在。少一个或版式不符，走逐关检查。
+    return len(centers) == 5 and all(
+        abs(x - (0.5 + k * 0.179)) < 0.025 for k, x in enumerate(sorted(centers), -2)
+    )
+
+
 def parse_medals(texts):
     """左下角勋章计数「63/69」→ (63, 69)；读不到返回 None。"""
     for t in texts:

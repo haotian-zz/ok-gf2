@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from src.core.BaseGfTask import BattleLost, map_re, nav_tabs_re
 from src.core.chapter_reward import REWARD_LABEL_BOX, card_has_badge, claim_label_re, event_badges
-from src.core.stage_card import has_clear_badge
+from src.core.stage_card import challenge_page_cleared
 from src.tasks.ClearMapTask import (
     BACK_TO_MAP,
     DIFFICULTY_FILL,
@@ -437,13 +437,17 @@ class EventMapTask(ClearMapTask):
         if limited_event_mode(self.ocr() or [], self.height) != "挑战模式" or not self.scan_maps():
             self.log_info(f"当期活动「{name}」未确认挑战地图，跳过", notify=True)
             return 0
+        if challenge_page_cleared(self.frame, self.width, self.height):
+            self.current_unfinished.remove(name)
+            self.log_info(f"当期活动「{name}」五关均有通关标记", notify=True)
+            return 0
         self.event_name = name
         self.current_event = (index, name)
         try:
             self.prepare_chapter()
             count, locked = self.clear_chapter()
             cards = self.scan_maps()
-            if not locked and cards and all(has_clear_badge(self.frame, b, self.width, self.height) for b, _ in cards):
+            if not locked and cards and challenge_page_cleared(self.frame, self.width, self.height):
                 self.current_unfinished.remove(name)
                 self.log_info(f"当期活动「{name}」本次推进 {count} 关，当前可见关卡均有通关标记", notify=True)
             else:
