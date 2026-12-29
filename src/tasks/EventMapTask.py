@@ -10,8 +10,9 @@ import re
 from difflib import SequenceMatcher
 from typing import ClassVar
 
-from src.core.BaseGfTask import map_re, nav_tabs_re
+from src.core.BaseGfTask import BattleLost, map_re, nav_tabs_re
 from src.core.chapter_reward import REWARD_LABEL_BOX, card_has_badge, claim_label_re, event_badges
+from src.core.stage_card import has_clear_badge
 from src.tasks.ClearMapTask import (
     BACK_TO_MAP,
     DIFFICULTY_FILL,
@@ -119,6 +120,25 @@ def current_event_cards(boxes, width, height):
         title = min(above, key=lambda t: py - _center(t)[1]).name.strip() if above else f"第{len(out) + 1}张"
         out.append((title, p, clamp_percent(m.group(1)), clamp_percent(m.group(2))))
     return sorted(out, key=lambda c: c[1].x)
+
+
+def open_challenges(boxes, width, height):
+    """当期主页上挑战模式与剧情进度分开。只选上方带日期的入口，旁边有未开启则跳过。"""
+    found = {}
+    for box in boxes:
+        name = re.sub(r"\s", "", box.name or "").replace("・", "·")
+        if not re.fullmatch(r"挑战模式·[上中下]篇", name):
+            continue
+        x, y = _center(box)
+        nearby = [
+            re.sub(r"\s", "", b.name or "") for b in boxes
+            if abs(_center(b)[0] - x) < 0.09 * width and 0 < y - _center(b)[1] < 0.055 * height
+        ]
+        if any("未开启" in s for s in nearby):
+            continue
+        if any(re.fullmatch(r"\d{1,2}\.\d{1,2}[-~至]\d{1,2}\.\d{1,2}", s) for s in nearby):
+            found[name] = box
+    return found
 
 
 def milestone_claim(boxes, width, height):
@@ -382,12 +402,15 @@ class EventMapTask(ClearMapTask):
             self.log_info(
                 "当期活动: " + "，".join(f"{name} 剧情{s}% 物资{w}%" for name, _, s, w in cards), notify=True
             )
+            challenges = self.read_open_challenges()
             for name, _, story, supply in cards:
                 self.current_cards.append(name)
                 if min(story, supply) < 100:
                     total += self.push_current_card(index, name)
                 elif not self.check_current_rewards(index, name):
                     self.current_unfinished.append(name)
+            for name in challenges:
+                total += self.push_current_challenge(index, name)
             if not self.collect_current_milestones(index):
                 self.current_unfinished.append("奠基纪行")
             index += 1
@@ -396,6 +419,41 @@ class EventMapTask(ClearMapTask):
             self.log_info("没找到正在开启、带剧情 / 物资进度的当期活动", notify=True)
             return
         self.log_info(f"当期活动推图完成, 本次推进 {total} 关", notify=True)
+
+    def read_open_challenges(self):
+        self.next_frame()
+        return open_challenges(self.ocr() or [], self.width, self.height)
+
+    def push_current_challenge(self, index, name):
+        """每个已开放入口最多一次。再次确认模式，沿用关卡推图与失败上限，不点英雄难度。"""
+        self.current_unfinished.append(name)
+        if not self.open_current_event_home(index):
+            return 0
+        button = self.read_open_challenges().get(name)
+        if not button:
+            return 0
+        self.click(button, after_sleep=3)
+        self.next_frame()
+        if limited_event_mode(self.ocr() or [], self.height) != "挑战模式" or not self.scan_maps():
+            self.log_info(f"当期活动「{name}」未确认挑战地图，跳过", notify=True)
+            return 0
+        self.event_name = name
+        self.current_event = (index, name)
+        try:
+            self.prepare_chapter()
+            count, locked = self.clear_chapter()
+            cards = self.scan_maps()
+            if not locked and cards and all(has_clear_badge(self.frame, b, self.width, self.height) for b, _ in cards):
+                self.current_unfinished.remove(name)
+                self.log_info(f"当期活动「{name}」本次推进 {count} 关，当前可见关卡均有通关标记", notify=True)
+            else:
+                self.log_info(f"当期活动「{name}」挑战待核查，本次推进 {count} 关，未解锁 {locked}", notify=True)
+            return count
+        except BattleLost:
+            self.log_info(f"当期活动「{name}」打输，停止本次挑战，继续领奖", notify=True)
+            return 0
+        finally:
+            self.current_event = None
 
     def collect_current_milestones(self, index):
         """天命终轨的章节收集数和「奠基纪行」是两套奖励。一次领取覆盖所有任务页签。"""
