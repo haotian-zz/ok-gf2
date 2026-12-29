@@ -354,6 +354,13 @@ CURRENT_HOME = [
 
 
 class MilestoneTest(unittest.TestCase):
+    def test_only_dated_unlocked_challenges(self):
+        screen = boxes([("12.22 - 01.26", 190, 830), ("挑战模式・上篇", 190, 870),
+                        ("未开启", 2200, 830), ("挑战模式·下篇", 2200, 870),
+                        ("英雄难度", 900, 870), ("挑战模式·中篇", 980, 650)])
+        self.assertEqual(list(ns["open_challenges"](screen, W, H)), ["挑战模式·上篇"])
+        self.assertEqual(ns["open_challenges"](screen + boxes([("未开启", 180, 838)]), W, H), {})
+
     def setUp(self):
         self.page = boxes([("剧情模式·上篇", 120, 180), ("物资模式·上篇", 120, 320), ("1/1", 1570, 200)])
         self.claim = boxes([("一键领取", 2220, 1310)])
@@ -407,7 +414,7 @@ class CurrentEventSweepTest(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EventMapTask")
         names = (
             "_run_sweep", "push_current_events", "push_current_card", "reenter_from_chapter_select",
-            "check_current_rewards", "verify_current_reward_tab",
+            "check_current_rewards", "verify_current_reward_tab", "push_current_challenge",
         )
         body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
         self.methods = dict(ns)
@@ -418,6 +425,7 @@ class CurrentEventSweepTest(unittest.TestCase):
         """homes: 每次打开活动主页读到的 [(卡名, 剧情%, 物资%)]，[] 表示没有更多活动。"""
         task = Mock()
         homes = iter(homes)
+        task.read_open_challenges.return_value = {}
         task.open_current_event_home.side_effect = lambda index=0: [
             (n, SimpleNamespace(name=n), s, w) for n, s, w in next(homes)
         ]
@@ -426,6 +434,15 @@ class CurrentEventSweepTest(unittest.TestCase):
         task.clear_chapter.side_effect = [(c, []) for c in counts]
         task.push_current_card.side_effect = lambda index, name: self.methods["push_current_card"](task, index, name)
         return task
+
+    def test_challenge_does_not_act_on_wrong_map(self):
+        task = self.make_task([[("上篇", 100, 100)]], [])
+        task.read_open_challenges.return_value = {"挑战模式·上篇": object()}
+        task.ocr.return_value = boxes([("剧情模式", 1250, 80)])
+        task.current_unfinished, task.height = [], H
+        self.assertEqual(self.methods["push_current_challenge"](task, 0, "挑战模式·上篇"), 0)
+        self.assertEqual(task.current_unfinished, ["挑战模式·上篇"])
+        task.clear_chapter.assert_not_called()
 
     def test_push_until_full_then_next_card(self):
         task = self.make_task(
