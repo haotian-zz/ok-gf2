@@ -218,6 +218,42 @@ class SupplyScreen:
 
 
 class ActivitySupplyTest(unittest.TestCase):
+    def test_calendar_uses_one_gold_header_not_the_tomorrow_banner(self):
+        import numpy as np
+        from src.tasks.daily.daily_activity_mixin import calendar_card
+
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[550:562, 540:620] = (30, 150, 220)
+        self.assertIsNone(calendar_card(frame, 1280, 720))
+        frame[326:346, 460:525] = (30, 150, 220)
+        self.assertAlmostEqual(calendar_card(frame, 1280, 720), 0.385)
+        frame[326:346, 550:620] = (30, 150, 220)
+        self.assertIsNone(calendar_card(frame, 1280, 720))
+
+    def test_frontline_click_requires_mission_page_and_progress(self):
+        from src.tasks.daily.daily_activity_mixin import DailyActivityMixin, frontline_claim
+
+        def box(text, x, y):
+            return SimpleNamespace(name=text, x=x, y=y)
+        page = [box("前线召集令", 32, 66), box("2/2", 55, 120), box("领取", 590, 108)]
+        self.assertIsNone(frontline_claim(page[1:], 1000, 562))
+        self.assertIsNone(frontline_claim(page + [box("付费", 450, 300)], 1000, 562))
+        self.assertIsNone(frontline_claim(page[:2] + [box("领取", 700, 510)], 1000, 562)[1])
+        task = Mock(width=1000, height=562)
+        task.ocr.return_value = page
+        self.assertFalse(DailyActivityMixin._frontline_rewards(task))
+        task.click.assert_called_once_with(page[2], after_sleep=1.6)
+
+    def test_no_calendar_click_tomorrow_or_unverified_purchase(self):
+        from src.tasks.daily.daily_activity_mixin import DailyActivityMixin
+
+        task = Mock(width=1000, height=562)
+        for names, allowed in ((["荣光议程", "明日可领"], True), (["荣光议程", "补签"], False),
+                               (["普通活动"], False)):
+            task.ocr.return_value = [SimpleNamespace(name=n, x=500) for n in names]
+            self.assertEqual(DailyActivityMixin._limited_calendar(task), allowed)
+        task.click_relative.assert_not_called()
+
     def test_screenshot_title_left_of_midpoint_is_claimed(self):
         """正文标题在截图左半屏时仍能确认页面并领取。"""
         # 现场 3840×2160 截图的正文标题边界，侧栏在 x < 0.23。
