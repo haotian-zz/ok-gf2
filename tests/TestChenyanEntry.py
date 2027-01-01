@@ -54,7 +54,7 @@ class ChenyanDevice:
             return [SimpleNamespace(name="班组")]
         if isinstance(match, list) and "每日要务已完成" in match:
             return [SimpleNamespace(name="每日要务已完成")]
-        if match == "攻坚战":
+        if match == "攻坚战" or (isinstance(match, list) and "攻坚战" in match):
             return [SimpleNamespace(name="攻坚战")] if self.ready else []
         if isinstance(match, re.Pattern):
             if match.search("尘烟前线"):
@@ -64,6 +64,10 @@ class ChenyanDevice:
                     return result
             return []
         return []
+
+    def wait_until(self, condition, **kwargs):
+        """Evaluate the polled condition once; the simulated page does not change while waiting."""
+        return condition()
 
     def click(self, target, **kwargs):
         """Record the clicked navigation target."""
@@ -109,6 +113,14 @@ class ChenyanDevice:
     def ensure_main(self, **kwargs):
         """Record recovery to the main page."""
         self.home = True
+
+    def next_frame(self):
+        """No new frame is needed by the simulation."""
+        pass
+
+    def set_lineup_kind(self, kind):
+        """Lineup scene selection does not affect this fixture."""
+        pass
 
     def _claim_guild_supply(self):
         """Entry tests isolate supply; TestGuildSupply exercises actual claiming."""

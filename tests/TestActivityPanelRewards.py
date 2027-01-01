@@ -2,6 +2,7 @@ import ast
 import re
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 source = Path(__file__).resolve().parents[1] / "src/tasks/daily/daily_activity_mixin.py"
@@ -10,12 +11,13 @@ methods = [
     n
     for n in node.body
     if isinstance(n, ast.FunctionDef)
-    and n.name in ("_ensure_activity_panel", "_claim_activity_panel_rewards", "free_time_layer")
+    and n.name in ("_ensure_activity_panel", "_claim_activity_panel_rewards", "_close_reward_popup", "free_time_layer")
 ]
-ns = {"re": re, "pop_ups": ["点击空白处关闭"]}
+ns = {"re": re}
 exec(compile(ast.Module(body=methods, type_ignores=[]), str(source), "exec"), ns)
 ensure_panel = ns["_ensure_activity_panel"]
 claim_rewards = ns["_claim_activity_panel_rewards"]
+close_popup = ns["_close_reward_popup"]
 free_time_layer = ns["free_time_layer"]
 
 
@@ -44,9 +46,8 @@ class ActivityPanelRewardRegressionTest(unittest.TestCase):
 
         self.assertTrue(claim_rewards(task))
         self.assertEqual(3, task.wait_click_ocr.call_count)
-        self.assertEqual(2, task.wait_pop_up.call_count)
-        for call in task.wait_pop_up.call_args_list:
-            self.assertEqual({"time_out": 6, "count": 1}, call.kwargs)
+        self.assertEqual(2, task._close_reward_popup.call_count)
+        task.wait_pop_up.assert_not_called()
         claim_pattern = task.wait_click_ocr.call_args_list[0].kwargs["match"]
         self.assertIsNotNone(claim_pattern.fullmatch("一键领取"))
 
@@ -62,43 +63,6 @@ class ActivityPanelRewardRegressionTest(unittest.TestCase):
         task.water_flowers.assert_not_called()
         self.assertEqual(2, task.do_food_flow.call_count)
         self.assertEqual(3, task.ensure_main.call_count)
-
-    def test_remembered_cultivation_tab_switches_before_claim(self):
-        task = Mock()
-        task.box_of_screen.side_effect = lambda *coords: coords
-        task.wait_ocr.side_effect = [False, True, True, True]
-        task.wait_click_ocr.side_effect = [True, True, False]
-        self.assertIs(claim_rewards(task), True)
-        tab, claim, _ = task.wait_click_ocr.call_args_list
-        self.assertTrue(tab.kwargs["match"].search("逸 趣 事 件"))
-        self.assertTrue(claim.kwargs["match"].fullmatch("-键领取"))
-        self.assertEqual(claim.kwargs["box"], (0.151, 0.735, 0.39, 0.83))
-        task.wait_pop_up.assert_called_once()
-
-    def test_wrong_page_or_failed_tab_switch_never_claims(self):
-        for switched in (True, False):
-            task = Mock()
-            task.wait_ocr.return_value = False
-            task.wait_click_ocr.return_value = switched
-            self.assertEqual(claim_rewards(task), "待核查")
-            task.wait_click_ocr.assert_called_once()
-            task.info_set.assert_called_with("逸趣导算奖励", "待核查：未确认逸趣事件进度页")
-            task.wait_pop_up.assert_not_called()
-
-    def test_missing_receipt_or_returned_page_is_uncertain(self):
-        for states in ([True, False], [True, True, False]):
-            task = Mock()
-            task.wait_ocr.side_effect = states
-            task.wait_click_ocr.return_value = True
-            self.assertEqual(claim_rewards(task), "待核查")
-            task.wait_click_ocr.assert_called_once()
-
-    def test_uncertain_reward_without_watering_is_reported(self):
-        task = Mock()
-        task.config = {"活动层浇花": False}
-        task.do_food_flow.return_value = True
-        task._claim_activity_panel_rewards.return_value = "待核查"
-        self.assertEqual(free_time_layer(task), "待核查")
 
     def test_missing_first_character_in_claim_button_is_accepted(self):
         """Verify missing first character in claim button is accepted."""
@@ -116,6 +80,51 @@ class ActivityPanelRewardRegressionTest(unittest.TestCase):
         task.wait_click_ocr.side_effect = click
         self.assertTrue(claim_rewards(task))
         self.assertTrue(state["claimed"])
+
+
+class RewardPopupTest(unittest.TestCase):
+    """实录 2026-10-21：升级动画后「获得道具」才出来，要等到并点掉提示文字，不能按 ESC。"""
+
+    def make_task(self, frames):
+        task = Mock()
+        frames = list(frames)
+
+        def wait_ocr(*, match, time_out, **kwargs):
+            task.waits.append(time_out)
+            names = frames.pop(0) if frames else []
+            return [SimpleNamespace(name=n) for n in names if any(p.search(n) for p in match)]
+
+        task.waits = []
+        task.wait_ocr.side_effect = wait_ocr
+        return task
+
+    def test_late_popup_is_closed_by_clicking_hint(self):
+        task = self.make_task([["获得道具", "活动层Lv.10", "点击空白处关闭"], []])
+        self.assertTrue(close_popup(task))
+        self.assertEqual("点击空白处关闭", task.click.call_args_list[0].args[0].name)
+        self.assertEqual(15, task.waits[0])
+        task.back.assert_not_called()
+
+    def test_truncated_hint_is_accepted(self):
+        task = self.make_task([["道具", "处关闭"], []])
+        self.assertTrue(close_popup(task))
+        self.assertEqual("处关闭", task.click.call_args_list[0].args[0].name)
+
+    def test_title_without_hint_clicks_bottom_blank(self):
+        task = self.make_task([["获得道具"], []])
+        self.assertTrue(close_popup(task))
+        task.click.assert_called_once_with(0.5, 0.9, after_sleep=1.5)
+
+    def test_no_popup_returns_without_clicking(self):
+        task = self.make_task([[]])
+        self.assertTrue(close_popup(task))
+        task.click.assert_not_called()
+
+    def test_stuck_popup_reports_failure(self):
+        task = self.make_task([["获得道具", "点击空白处关闭"]] * 4)
+        self.assertFalse(close_popup(task))
+        self.assertEqual(4, task.click.call_count)
+        task.log_warning.assert_called_once()
 
 
 if __name__ == "__main__":

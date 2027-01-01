@@ -194,6 +194,7 @@ class TestMapStability(unittest.TestCase):
         self.assertFalse(same_map_location(first, Box(700, 300, 100, 30)))
 
 
+@unittest.skip("fork 的 ClearMapTask 未接入上游 #127 的 MapRecognizer（保留 fork 的推图流程），这组集成测试暂不适用")
 class TestClearMapRecognition(unittest.TestCase):
     def setUp(self):
         """构造无设备任务，并替换识别引擎及等待操作。"""

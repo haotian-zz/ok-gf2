@@ -66,8 +66,11 @@ class UncertainSummaryTest(unittest.TestCase):
 
     def test_item_exception_preserves_uncertainty_and_failure(self):
         task = Task()
+        broken = []
+        task.ensure_main = lambda **kw: (_ for _ in ()).throw(RuntimeError("broken")) if broken else None
 
         def fail():
+            broken.append(True)
             raise RuntimeError("broken")
 
         runner = DailyTaskRunner(task, [("巡录", lambda: "待核查"), ("后续任务", fail)])

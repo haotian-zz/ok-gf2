@@ -12,6 +12,11 @@ from src.tasks.daily.daily_activity_mixin import DailyActivityMixin
 from src.tasks.daily.daily_battle_mixin import DailyBattleMixin
 from tests import TestForegroundScroll as desktop_tests
 
+# fork 在会话鼠标模式下不走上游的 interaction.scroll → foreground_scroll：助战/补给列表由任务自己切前台后用
+# do_scroll 发真实滚轮（无人值守的 RDP 会话里实机验证过），这条路径由 TestChenyanAssist / TestActivitySupply 覆盖。
+# 下面这些用例断言的是上游的桌面滚轮链路，在 fork 里不适用；ADB 和暂停相关用例照常跑。
+FORK_SESSION_SCROLL = unittest.skip("fork 保留会话鼠标的任务级前台滚轮，见 TestChenyanAssist / TestActivitySupply")
+
 
 class ChenyanScrollTest(unittest.TestCase):
     def setUp(self):
@@ -39,6 +44,7 @@ class ChenyanScrollTest(unittest.TestCase):
         self.assertEqual(self.desktop.focus, 20)
         self.assertEqual(self.desktop.cursor, (900, 700))
 
+    @FORK_SESSION_SCROLL
     def test_down_uses_assist_coordinates_and_restores(self):
         self.assertTrue(self.task._scroll_chenyan_list(1))
         self.assertEqual(
@@ -46,6 +52,7 @@ class ChenyanScrollTest(unittest.TestCase):
         )
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_up_uses_positive_wheel_and_restores(self):
         self.assertTrue(self.task._scroll_chenyan_list(-1))
         self.assertEqual(
@@ -53,6 +60,7 @@ class ChenyanScrollTest(unittest.TestCase):
         )
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_assist_coordinates_scale_with_client_size(self):
         for width, height in ((1920, 1080), (2560, 1440), (3840, 2160)):
             with self.subTest(size=(width, height)):
@@ -69,12 +77,14 @@ class ChenyanScrollTest(unittest.TestCase):
         self.assertFalse(self.task._scroll_chenyan_list(1))
         self.assertEqual(self.desktop.events, [])
 
+    @FORK_SESSION_SCROLL
     def test_wheel_error_restores_and_reaches_daily_error_handler(self):
         self.desktop.api.mouse_event.side_effect = RuntimeError("wheel failed")
         with self.assertRaisesRegex(RuntimeError, "wheel failed"):
             self.task._scroll_chenyan_list(1)
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_search_finds_next_page_after_foreground_scroll(self):
         target = SimpleNamespace(name="春田", x=1800, y=900)
         self.task.ocr = Mock(side_effect=[[], [target]])
@@ -84,6 +94,7 @@ class ChenyanScrollTest(unittest.TestCase):
         self.assertEqual(self.task.ocr.call_count, 2)
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_unchanged_list_stops_instead_of_scrolling_forever(self):
         self.task.ocr = Mock(return_value=[])
         self.task._chenyan_list_snapshot = Mock(return_value=np.zeros((144, 256, 3), dtype=np.uint8))
@@ -127,6 +138,7 @@ class SupplyScrollTest(unittest.TestCase):
         self.assertEqual(self.desktop.events, [])
         self.assertEqual(self.task.sleep.call_args.args, (0.6,))
 
+    @FORK_SESSION_SCROLL
     def test_supply_scroll_uses_sidebar_coordinates_and_restores(self):
         DailyActivityMixin._scroll_supply_menu(self.task, -3)
         self.assertEqual(
@@ -135,12 +147,14 @@ class SupplyScrollTest(unittest.TestCase):
         )
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_supply_wheel_error_restores_and_propagates(self):
         self.desktop.api.mouse_event.side_effect = RuntimeError("wheel failed")
         with self.assertRaisesRegex(RuntimeError, "wheel failed"):
             DailyActivityMixin._scroll_supply_menu(self.task, -3)
         self.assert_restored()
 
+    @FORK_SESSION_SCROLL
     def test_sidebar_coordinates_scale_with_client_size(self):
         for width, height in ((1920, 1080), (2560, 1440), (3840, 2160)):
             with self.subTest(size=(width, height)):

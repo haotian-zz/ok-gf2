@@ -54,6 +54,7 @@ def build_plan(stub, results):
             stub.calls.append(key)
             value = results.get(key)
             if isinstance(value, BaseException):
+                stub.config["_raised"] = True
                 raise value
             return value
 

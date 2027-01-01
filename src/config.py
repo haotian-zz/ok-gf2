@@ -1,7 +1,10 @@
 import os
 
+from src.core.debug_config import debug_option
 from src.core.gf_interaction import GfInteraction
 from src.core.input_config import input_option
+from src.core.lineup_config import lineup_option
+from src.core.stamina_config import stamina_option
 
 version = "dev"
 # 不需要修改version, Github Action打包会自动修改
@@ -71,14 +74,21 @@ config = {
         ["src.tasks.DailyTask", "DailyTask"],
         ["src.tasks.WeeklyTask", "WeeklyTask"],
         ["src.tasks.ClearMapTask", "ClearMapTask"],
+        ["src.tasks.EventMapTask", "EventMapTask"],
         ["src.tasks.TestStartGame", "TestStartGame"],
-        ["src.tasks.TestTask", "TestTask"],  # 旧计划的 -t 5 占位，禁止复用
+        ["src.tasks.TestTask", "TestTask"],  # 旧计划的 -t 6 占位（fork 多了 EventMapTask），禁止复用
+        ["src.tasks.DebugTask", "DebugTask"],
         ["src.tasks.DiagnosisTask", "DiagnosisTask"],
     ],
     "trigger_tasks": [  # 循环触发的任务
         ["src.tasks.TemplateMonitorTask", "TemplateMonitorTask"],
     ],
-    "global_configs": [input_option],  # 全局配置：设置页里的「输入」
+    "global_configs": [
+        lineup_option,
+        stamina_option,
+        input_option,
+        debug_option,
+    ],  # 全局配置：设置页里的「阵容与助战」「体力」「输入」「调试」
     "custom_tabs": [  # 自定义界面页
         ["src.gui.AccountConfigTab", "AccountConfigTab"],
         ["src.gui.ImportantNoticesTab", "ImportantNoticesTab"],
@@ -93,6 +103,11 @@ install_input_safety_patch()
 from src.patches.ocr_text_fix_patch import install_ocr_text_fix_patch  # noqa: E402
 
 install_ocr_text_fix_patch()
+
+# OCR 内存上限：OpenVINO CPU 按输入尺寸缓存编译结果，不限的话桌面端会涨到 5～9GB。
+from src.patches.ocr_memory_patch import install_ocr_memory_patch  # noqa: E402
+
+install_ocr_memory_patch()
 
 # 退出时不激活已关闭的游戏窗口，并确认启动器身份后终止。
 from src.patches.shutdown_patch import install_shutdown_patch  # noqa: E402

@@ -41,6 +41,15 @@ class StubTask:
         self.calls.append(("ensure_main", kwargs))
 
 
+class UnrecoverableStub(StubTask):
+    """任务抛异常之后 ensure_main 也失败（画面卡死）。"""
+
+    def ensure_main(self, **kwargs):
+        if any(name == "run" and self.config.get("_raised") for name, _ in self.calls):
+            raise RuntimeError("回不到主页")
+        super().ensure_main(**kwargs)
+
+
 def build_plan(stub, results):
     """构造任务清单，results 为 {任务名: 返回值} 或 {任务名: 抛出的异常实例}。"""
 
@@ -49,6 +58,7 @@ def build_plan(stub, results):
             stub.calls.append(("run", key))
             value = results.get(key)
             if isinstance(value, BaseException):
+                stub.config["_raised"] = True
                 raise value
             return value
 
@@ -133,6 +143,17 @@ class TestDailyTaskRunner(unittest.TestCase):
         self.assertIn("boom", runner.failure_details[""]["邮件"])
         self.assertIn("DailyTask_FailTask_邮件", stub.screenshots)
 
+    def test_exception_stops_run_when_main_page_unreachable(self):
+        """异常后连主页都回不去，后面的任务没法跑：整轮停下，异常往外抛。"""
+        stub = UnrecoverableStub(dict(ALL_ON))
+        runner = DailyTaskRunner(stub, build_plan(stub, {"邮件": RuntimeError("boom")}))
+        with self.assertRaises(RuntimeError):
+            runner.run()
+        self.assertNotIn("自动刷体力", self.executed(stub))
+        self.assertEqual(runner.final_summary["status"], "异常结束")
+        self.assertIn("DailyTask_FailTask_邮件", stub.screenshots)
+        self.assertIn("邮件", runner.failure_details.get("", {}))
+
     def test_predicate_overrides_default_switch(self):
         stub = StubTask({"社区每日": False, "邮件": False, "自动刷体力": False, "竞技场": False})
         plan = build_plan(stub, {})
@@ -140,6 +161,21 @@ class TestDailyTaskRunner(unittest.TestCase):
         runner = DailyTaskRunner(stub, plan)
         runner.run()
         self.assertEqual(self.executed(stub), ["ensure_main", "邮件"])
+
+    def test_retry_success_clears_pending_retry_info(self):
+        """实录 2026-10-22：活动层重跑成功后，旧版 App 信息面板的「今日待重试」还显示活动层。"""
+        import tempfile
+
+        from src.tasks.daily.daily_record import DailyRecord
+
+        with tempfile.TemporaryDirectory() as d:
+            record = DailyRecord(str(Path(d) / "daily_record.json"))
+            record.mark_failed("邮件", "任务返回 False")
+            stub = StubTask(dict(ALL_ON))
+            DailyTaskRunner(stub, build_plan(stub, {"社区每日": True, "ensure_main": True, "邮件": True,
+                                                    "自动刷体力": True, "竞技场": True}), record=record).run()
+            self.assertEqual("无", stub.infos["今日待重试"])
+            self.assertIn("邮件", stub.infos["今日已完成(含之前几次)"])
 
     def test_publish_info_enabled(self):
         stub = StubTask(dict(ALL_ON))
