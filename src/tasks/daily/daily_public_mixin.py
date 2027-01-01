@@ -12,6 +12,7 @@ AUTO_LOOP_ICON_XY = (0.2125, 0.896)
 AUTO_LOOP_ICON_BOX = (0.195, 0.865, 0.23, 0.93)
 AUTO_LOOP_ICON_MIN_WHITE = 0.03
 AUTO_LOOP_TIMEOUT = 30 * 60  # 循环队列里有体力本、竞技场等多项，给足时间
+auto_loop_confirm_re = re.compile(r"^\s*确\s*认\s*$")
 auto_loop_end_re = re.compile("循环结束")
 # 循环页左边的项目列表（实录 2026-10-23，从上到下，要往下拖一次才看全）；卡片右上角有黄色循环角标 = 已加入循环列队。
 # 角标在卡片名字 OCR 框顶边往上 0.04 屏高以内、x 0.200~0.222；有角标时黄色像素占比 0.05~0.17，没有是 0。
@@ -174,12 +175,12 @@ class DailyPublicMixin:
                 self.log_info(f"自主循环结束，用时 {int(time.time() - started)} 秒", notify=True)
                 self.sleep(2)
                 self.wait_click_ocr(
-                    match=["确认"], box=self.box.bottom, time_out=5, after_sleep=2, raise_if_not_found=False
+                    match=auto_loop_confirm_re, box=self.box.bottom, time_out=5, after_sleep=2, raise_if_not_found=False
                 )
                 self.ensure_main()
                 self._auto_loop_items = queue
                 return True
-            if confirm := self.ocr(match=["确认"], box=self.box.center):
+            if confirm := self.ocr(match=auto_loop_confirm_re, box=self.box.center):
                 texts = "".join(b.name for b in self.ocr(box=self.box.center) or [])
                 if auto_loop_unsafe_re.search(texts):
                     self.log_info(f"自主循环弹窗涉及消耗资源，不点确认，停止：{texts}", notify=True)

@@ -19,6 +19,7 @@ from src.core.lineup_config import (
     support_enabled_for_kind,
 )
 from src.core.lineup_plan import deploy_count_from_boxes, parse_count_text, undeployed_notice
+from src.core.lobby_greeting import greeting_page
 from src.core.stamina_config import KEY_AUTO_POTION, STAMINA_OPTION_NAME
 from src.core.support_select import (
     BUTTON_BOX,
@@ -1774,6 +1775,7 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
                 return False
             self._cancel_streak = 0
             self._esc_hold_state = None
+            self._greeting_steps = 0
             return True
         if self._handle_restart_required():
             return False
@@ -1844,7 +1846,24 @@ class BaseGfTask(LineupMixin, RuntimeMixin, BaseTask):
         实录 2026-12-24：登录后弹出一张圣诞贺卡，整屏没有文字，ESC 关不掉，两次都卡到 150 秒超时。
         纯图画面先等两轮（可能只是转场），之后 ESC、点中间、ESC、横着拖一下轮流试；画面上没有字，不会点到购买之类的按钮。
         """
-        state = esc_hold_state([getattr(b, "name", "") for b in self.ocr() or []])
+        names = [getattr(b, "name", "") or "" for b in self.ocr() or []]
+        frame = getattr(self, "frame", None)
+        page = greeting_page(frame) if frame is not None else None
+        if page:
+            if any(re.search("购买|消耗|确认|取消|选择|充值|领取方式", name) for name in names):
+                return False
+            steps = getattr(self, "_greeting_steps", 0)
+            if steps >= 36:
+                return False
+            self._greeting_steps = steps + 1
+            self.log_info(f"回主页时遇到节日贺卡或对白 {page}，推进第 {steps + 1} 步", notify=False)
+            if page == "card":
+                self.click_relative(0.604, 0.495, after_sleep=1.5)
+            else:
+                self.click_relative(0.5, 0.95, after_sleep=0.8)
+            self._deadline_bump = 15
+            return True
+        state = esc_hold_state(names)
         if state != getattr(self, "_esc_hold_state", None):
             self._esc_hold_state, self._esc_hold_count = state, 0
         if state is None:
